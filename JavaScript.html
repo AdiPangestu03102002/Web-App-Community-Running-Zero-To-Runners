@@ -1,0 +1,3809 @@
+<script>
+'use strict';
+
+
+let PUBLIC = {
+  events: [],
+  rules: [],
+  announcements: []
+};
+
+let ADMIN = null;
+
+// kode berikutnya...
+
+
+const $ = id => document.getElementById(id);
+
+const esc = value =>
+  String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  })[char]);
+
+
+/* =========================================================
+   GLOBAL HELPERS
+========================================================= */
+
+function notice(message, type = '') {
+  const el = $('notice');
+  if (!el) return;
+
+  el.textContent = message || '';
+  el.className = 'notice' + (type ? ' ' + type : '');
+  el.classList.toggle('hidden', !message);
+}
+
+
+function server(functionName, ...args) {
+  return new Promise((resolve, reject) => {
+    if (!(window.google && google.script && google.script.run)) {
+      reject(
+        new Error(
+          'Aplikasi harus dibuka melalui URL Web App Google Apps Script (/exec).'
+        )
+      );
+      return;
+    }
+
+    google.script.run
+      .withSuccessHandler(resolve)
+      .withFailureHandler(error => {
+        reject(
+          new Error(
+            error && error.message
+              ? error.message
+              : String(error)
+          )
+        );
+      })[functionName](...args);
+  });
+}
+
+
+function setView(name) {
+  document.querySelectorAll('.view').forEach(el => {
+    el.classList.add('hidden');
+  });
+
+  const target = $('view-' + name);
+  if (target) target.classList.remove('hidden');
+
+  document.querySelectorAll('[data-view]').forEach(button => {
+    button.classList.toggle('active', button.dataset.view === name);
+  });
+
+  document.querySelectorAll('.ztrMinimalMenu[open]').forEach(menu => { menu.open = false; });
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+
+function adminView(name) {
+  document.querySelectorAll('.adminView').forEach(el => {
+    el.classList.add('hidden');
+  });
+
+  const target = $('admin-' + name);
+
+  if (target) {
+    target.classList.remove('hidden');
+  }
+
+  document.querySelectorAll('[data-admin-view]').forEach(button => {
+    button.classList.toggle(
+      'active',
+      button.dataset.adminView === name
+    );
+  });
+}
+
+
+/* =========================================================
+   DATE HELPERS
+========================================================= */
+
+function normalizeDateInput(value) {
+  if (!value) return '';
+
+  const text = String(value).trim();
+
+  // Format database yang benar untuk input type=date.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    return text;
+  }
+
+  // Jika backend mengembalikan timestamp ISO.
+  const iso = text.match(/^(\d{4}-\d{2}-\d{2})/);
+
+  if (iso) {
+    return iso[1];
+  }
+
+  return '';
+}
+
+
+function formatDateID(value) {
+  const normalized = normalizeDateInput(value);
+
+  if (!normalized) return '-';
+
+  const [year, month, day] = normalized.split('-');
+
+  const date = new Date(
+    Number(year),
+    Number(month) - 1,
+    Number(day)
+  );
+
+  return new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric'
+  }).format(date);
+}
+
+
+
+function dateParts(value) {
+  const n=normalizeDateInput(value);
+  if(!n) return {day:'',month:'',year:''};
+  const [year,month,day]=n.split('-'); return {day,month,year};
+}
+function daysInMonth(year,month){return new Date(Number(year),Number(month),0).getDate();}
+function dateSelectOptions(sd='',sm='',sy=''){
+  const months=[['01','Januari'],['02','Februari'],['03','Maret'],['04','April'],['05','Mei'],['06','Juni'],['07','Juli'],['08','Agustus'],['09','September'],['10','Oktober'],['11','November'],['12','Desember']];
+  const days=Array.from({length:31},(_,i)=>{const v=String(i+1).padStart(2,'0');return `<option value="${v}" ${v===sd?'selected':''}>${i+1}</option>`}).join('');
+  const mos=months.map(([v,l])=>`<option value="${v}" ${v===sm?'selected':''}>${l}</option>`).join('');
+  const now=new Date().getFullYear(), years=[];
+  for(let y=Math.max(2025,now-2);y<=now+15;y++){const v=String(y);years.push(`<option value="${v}" ${v===sy?'selected':''}>${v}</option>`);}
+  return {days,months:mos,years:years.join('')};
+}
+function dateDropdownHtml(prefix,label,value='',required=false){
+  const a=dateParts(value),o=dateSelectOptions(a.day,a.month,a.year);
+  const field=prefix==='eventDate'?'date':prefix==='eventOpen'?'open':'close';
+  return `<div class="field"><label>${esc(label)}${required?' *':''}</label>
+  <div style="display:grid;grid-template-columns:.8fr 1.4fr 1fr;gap:8px">
+  <select id="${prefix}Day"><option value="">Hari</option>${o.days}</select>
+  <select id="${prefix}Month"><option value="">Bulan</option>${o.months}</select>
+  <select id="${prefix}Year"><option value="">Tahun</option>${o.years}</select></div>
+  <input type="hidden" id="${prefix}Value" name="${field}"></div>`;
+}
+function syncDateDropdown(prefix,required=false){
+  const d=$(prefix+'Day'),m=$(prefix+'Month'),y=$(prefix+'Year'),h=$(prefix+'Value');
+  if(!d||!m||!y||!h)return '';
+  if(!d.value&&!m.value&&!y.value){h.value='';if(required)throw new Error('Tanggal race wajib diisi.');return '';}
+  if(!d.value||!m.value||!y.value)throw new Error('Tanggal harus dipilih lengkap: hari, bulan, dan tahun.');
+  const max=daysInMonth(y.value,m.value);
+  if(Number(d.value)>max)throw new Error(`Tanggal tidak valid. Bulan yang dipilih hanya memiliki ${max} hari.`);
+  h.value=`${y.value}-${m.value}-${d.value}`;return h.value;
+}
+function setDateDropdown(prefix,value){
+  const a=dateParts(value);
+  if($(prefix+'Day'))$(prefix+'Day').value=a.day;
+  if($(prefix+'Month'))$(prefix+'Month').value=a.month;
+  if($(prefix+'Year'))$(prefix+'Year').value=a.year;
+  if($(prefix+'Value'))$(prefix+'Value').value=normalizeDateInput(value);
+}
+function resetDateDropdown(prefix){setDateDropdown(prefix,'');}
+
+
+
+function validateEventDates(form) {
+  const raceDate=syncDateDropdown('eventDate',true);
+  const openDate=syncDateDropdown('eventOpen');
+  const closeDate=syncDateDropdown('eventClose');
+  if(openDate&&closeDate&&openDate>closeDate)throw new Error('Tanggal buka pendaftaran tidak boleh setelah tanggal tutup.');
+  if(closeDate&&raceDate&&closeDate>raceDate)throw new Error('Tanggal tutup pendaftaran tidak boleh setelah tanggal race.');
+  return true;
+}
+
+
+/* =========================================================
+   PUBLIC DATA
+========================================================= */
+
+async function loadPublic() {
+  notice('Memuat data…');
+
+  try {
+    PUBLIC = await server('getPublicData');
+
+    PUBLIC.events = PUBLIC.events || [];
+    PUBLIC.media = PUBLIC.media || [];
+    PUBLIC.support = PUBLIC.support || null;
+    PUBLIC.finishers = PUBLIC.finishers || [];
+    PUBLIC.about = PUBLIC.about || null;
+    PUBLIC.rules = PUBLIC.rules || [];
+    PUBLIC.announcements = PUBLIC.announcements || [];
+
+    renderPublic();
+    try { PUBLIC.communityV9=await server('getPublicCommunityV10'); renderCommunityV9(); } catch(e){ console.warn('Community V9 belum tersedia:',e); renderCommunityV9(); }
+    notice('');
+  } catch (error) {
+    notice(
+      'Gagal memuat data: ' + error.message,
+      'error'
+    );
+  }
+}
+
+
+function renderPublic() {
+  const openEvents = PUBLIC.events.filter(
+    event => event.status === 'Pendaftaran Dibuka'
+  );
+
+  renderMemberSupport();
+  renderFinisherGallery();
+  renderAboutPage();
+  renderCommunityCarousel();
+  renderCarousel();
+  renderRules();
+  renderAnnouncements();
+  renderEventSelect(openEvents, '');
+  renderEvents();
+}
+
+
+
+let communityCarouselTimer=null;
+let communitySlideIndex=0;
+let communityTouchStartX=0;
+
+function renderCommunityCarousel(){
+  const box=$('communityCarousel'),dots=$('communityDots');if(!box)return;
+  const slides=(PUBLIC.media||[]).filter(m=>m&&m.active!==false&&m.image);
+  box.innerHTML=slides.length?slides.map((m,i)=>`<article class="communitySlide ${i===0?'active':''}" data-community-slide="${i}">
+    <img class="communityPhoto" src="${esc(m.image)}" alt="${esc(m.title||'Berita komunitas')}" loading="${i?'lazy':'eager'}">
+    <div class="communityOverlay"></div><div class="communityHeroContent ztrV9NewsText">
+    <span class="communityEyebrow">ZTR COMMUNITY NEWS</span>
+    ${m.title?`<h1>${esc(m.title)}</h1>`:''}
+    ${m.caption?`<p>${esc(m.caption)}</p>`:''}
+    </div></article>`).join(''):`<div class="ztrV9EmptyHero"><span class="sectionEyebrow">ZTR COMMUNITY NEWS</span><h2>Berita komunitas akan hadir di sini.</h2><p>Admin dapat menambahkan berita dan foto melalui Media & Foto.</p></div>`;
+  if(dots)dots.innerHTML=slides.length>1?slides.map((_,i)=>`<button type="button" class="${i===0?'active':''}" data-community-dot="${i}" aria-label="Berita ${i+1}"></button>`).join(''):'';
+  communitySlideIndex=0;setupCommunityCarousel(slides.length);
+}
+
+function showCommunitySlide(index,count){
+  if(!count)return;
+  communitySlideIndex=(index+count)%count;
+  document.querySelectorAll('[data-community-slide]').forEach((el,i)=>el.classList.toggle('active',i===communitySlideIndex));
+  document.querySelectorAll('[data-community-dot]').forEach((el,i)=>el.classList.toggle('active',i===communitySlideIndex));
+}
+function startCommunityCarousel(count){
+  clearInterval(communityCarouselTimer);
+  if(count>1)communityCarouselTimer=setInterval(()=>showCommunitySlide(communitySlideIndex+1,count),5000);
+}
+function setupCommunityCarousel(count){
+  const box=$('communityCarousel');
+  if(!box)return;
+  startCommunityCarousel(count);
+  box.onmouseenter=()=>clearInterval(communityCarouselTimer);
+  box.onmouseleave=()=>startCommunityCarousel(count);
+  box.ontouchstart=e=>{communityTouchStartX=e.changedTouches[0].clientX;clearInterval(communityCarouselTimer)};
+  box.ontouchend=e=>{const dx=e.changedTouches[0].clientX-communityTouchStartX;if(Math.abs(dx)>45)showCommunitySlide(communitySlideIndex+(dx<0?1:-1),count);startCommunityCarousel(count)};
+  document.querySelectorAll('[data-community-dot]').forEach(btn=>btn.onclick=()=>{showCommunitySlide(Number(btn.dataset.communityDot),count);startCommunityCarousel(count)});
+}
+
+
+let eventCarouselTimer = null;
+
+function eventStatusClass(status) {
+  const value = String(status || '').toLowerCase();
+  if (value.includes('dibuka')) return 'open';
+  if (value.includes('datang')) return 'upcoming';
+  return 'closed';
+}
+
+function renderCarousel() {
+  const container = $('carousel');
+  if (!container) return;
+
+  const events = PUBLIC.events.filter(event => event.banner);
+
+  if (!events.length) {
+    container.innerHTML = `
+      <div class="panel panelPad muted">
+        Belum ada banner event.
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = events.map(event => {
+    const canRegister = event.status === 'Pendaftaran Dibuka';
+
+    return `
+      <article class="eventSlide">
+        <div class="eventSlideImage">
+          <img
+            src="${esc(event.banner)}"
+            alt="${esc(event.name)}"
+            loading="lazy"
+          >
+          <span class="eventStatus ${eventStatusClass(event.status)}">
+            ${esc(event.status)}
+          </span>
+        </div>
+
+        <div class="eventSlideBody">
+          <h3>${esc(event.name)}</h3>
+
+          <div class="eventMeta">
+            <span>${esc(formatDateID(event.date))}</span>
+            <span>${esc(event.location || 'Lokasi menyusul')}</span>
+            ${
+              event.categories?.length
+                ? `<span>${esc(event.categories.join(' · '))}</span>`
+                : ''
+            }
+          </div>
+
+          <div class="eventSlideFooter">
+            <div class="eventRunnerCount">
+              <b>${Number(event.count || 0)}</b>
+              <span>ZTR RUNNERS</span>
+            </div>
+
+            ${
+              canRegister
+                ? `
+                  <button
+                    type="button"
+                    class="eventMiniButton"
+                    data-register-event="${esc(event.id)}"
+                  >
+                    Daftar 
+                  </button>
+                `
+                : `
+                  <button
+                    type="button"
+                    class="eventMiniButton"
+                    data-go="events"
+                  >
+                    Detail 
+                  </button>
+                `
+            }
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('');
+
+  setupEventCarousel();
+}
+
+function setupEventCarousel() {
+  const carousel = $('carousel');
+  const prev = $('eventPrev');
+  const next = $('eventNext');
+
+  if (!carousel) return;
+
+  if (eventCarouselTimer) {
+    clearInterval(eventCarouselTimer);
+    eventCarouselTimer = null;
+  }
+
+  const getStep = () => {
+    const card = carousel.querySelector('.eventSlide');
+    return card
+      ? card.getBoundingClientRect().width + 12
+      : carousel.clientWidth;
+  };
+
+  const moveNext = () => {
+    const maxScroll = carousel.scrollWidth - carousel.clientWidth;
+
+    if (carousel.scrollLeft >= maxScroll - 20) {
+      carousel.scrollTo({ left: 0, behavior: 'smooth' });
+      return;
+    }
+
+    carousel.scrollBy({ left: getStep(), behavior: 'smooth' });
+  };
+
+  const movePrev = () => {
+    if (carousel.scrollLeft <= 20) {
+      carousel.scrollTo({
+        left: carousel.scrollWidth,
+        behavior: 'smooth'
+      });
+      return;
+    }
+
+    carousel.scrollBy({ left: -getStep(), behavior: 'smooth' });
+  };
+
+  if (next) next.onclick = moveNext;
+  if (prev) prev.onclick = movePrev;
+
+  const stopAuto = () => {
+    if (eventCarouselTimer) {
+      clearInterval(eventCarouselTimer);
+      eventCarouselTimer = null;
+    }
+  };
+
+  const startAuto = () => {
+    stopAuto();
+
+    if (carousel.scrollWidth <= carousel.clientWidth + 5) return;
+
+    eventCarouselTimer = setInterval(moveNext, 5000);
+  };
+
+  carousel.addEventListener('mouseenter', stopAuto);
+  carousel.addEventListener('mouseleave', startAuto);
+  carousel.addEventListener('touchstart', stopAuto, { passive: true });
+  carousel.addEventListener(
+    'touchend',
+    () => setTimeout(startAuto, 2500),
+    { passive: true }
+  );
+
+  startAuto();
+}
+
+
+function renderRules() {
+  const container = $('rules');
+  if (!container) return;
+  const rules = Array.isArray(PUBLIC.rules) ? PUBLIC.rules : [];
+  if (!rules.length) {
+    container.innerHTML = '<div class="ztrV6Empty">Belum ada panduan.</div>';
+    return;
+  }
+  const icons = ['✓','↗','◈','♧','★'];
+  container.innerHTML = rules.map((rule,i) => `
+    <details class="ztrV6Rule" ${i===0?'open':''}>
+      <summary><span class="ztrV6RuleIcon" aria-hidden="true">${icons[i%icons.length]}</span><span class="ztrV6RuleTitle">${esc(rule.title)}</span><span class="ztrV6Chevron" aria-hidden="true">⌄</span></summary>
+      <p>${esc(rule.body)}</p>
+    </details>`).join('');
+}
+
+function renderAnnouncements() {
+  const container = $('announcements');
+  if (!container) return;
+  const announcements = Array.isArray(PUBLIC.announcements) ? PUBLIC.announcements : [];
+  if (!announcements.length) {
+    container.innerHTML = '<div class="ztrV6Empty">Belum ada pengumuman.</div>';
+    return;
+  }
+  container.innerHTML = announcements.map((item,i) => `
+    <article class="ztrV6Announcement">
+      <div class="ztrV6AnnouncementIcon" aria-hidden="true">✦</div>
+      <div class="ztrV6AnnouncementContent">
+        <div class="ztrV6AnnouncementHeading"><h3>${esc(item.title)}</h3>${i===0?'<span class="ztrV6UpdateTag">UPDATE</span>':''}</div>
+        <p class="ztrV6AnnouncementExcerpt">${esc(item.body)}</p>
+        ${String(item.body||'').length>165?'<button type="button" class="ztrV6ReadMore" aria-expanded="false">Baca selengkapnya <span aria-hidden="true">→</span></button>':''}
+      </div>
+    </article>`).join('');
+  container.querySelectorAll('.ztrV6ReadMore').forEach(button => {
+    button.addEventListener('click', () => {
+      const article = button.closest('.ztrV6Announcement');
+      if (!article) return;
+      const expanded = article.classList.toggle('expanded');
+      button.setAttribute('aria-expanded', String(expanded));
+      button.innerHTML = expanded
+        ? 'Tampilkan lebih sedikit <span aria-hidden="true">↑</span>'
+        : 'Baca selengkapnya <span aria-hidden="true">→</span>';
+    });
+  });
+}
+
+function renderEventSelect(events, selected = '') {
+  const select = $('regEvent');
+
+  if (!select) return;
+
+  select.innerHTML = `
+    <option value="">Pilih event</option>
+    ${events.map(event => `
+      <option
+        value="${esc(event.id)}"
+        ${event.id === selected ? 'selected' : ''}
+      >
+        ${esc(event.name)} — ${esc(formatDateID(event.date))}
+      </option>
+    `).join('')}
+  `;
+}
+
+
+function renderEvents() {
+  const stats = $('eventStats');
+  const directory = $('eventDirectory');
+  if (!stats || !directory) return;
+  if (!document.getElementById('ztrEventGalleryCss')) {
+    const style = document.createElement('style');
+    style.id = 'ztrEventGalleryCss';
+    style.textContent = `
+      .ztrEventTools{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:16px 0}
+      .ztrEventTools input,.ztrEventTools select{min-height:39px;min-width:0;border:1px solid #294331;border-radius:9px;background:#08120b;color:#f4fff5;padding:9px 12px;font:inherit}
+      .ztrEventTools input{flex:2 1 200px}.ztrEventTools select{flex:1 1 150px}
+      .ztrEventGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px;margin-top:12px}
+      .ztrEventCard{background:#0d1911;border:1px solid #294331;border-radius:14px;overflow:hidden;min-width:0;display:flex;flex-direction:column;transition:border-color .2s,transform .2s}
+      .ztrEventCard:hover{border-color:#b7ff22;transform:translateY(-2px)}
+      .ztrEventVisual{aspect-ratio:16/10;position:relative;background:#132017;overflow:hidden}
+      .ztrEventVisual img{width:100%;height:100%;object-fit:cover;display:block}
+      .ztrEventFallback{height:100%;display:flex;align-items:center;justify-content:center;text-align:center;padding:16px;background:linear-gradient(135deg,#182d1c,#071008);color:#b7ff22;font-size:16px;font-weight:900}
+      .ztrEventStatus{position:absolute;left:10px;top:10px;border-radius:30px;padding:5px 9px;font-size:10px;font-weight:800;background:#071008e8;color:#b7ff22;border:1px solid #39513a}
+      .ztrEventBody{padding:14px;display:flex;flex-direction:column;gap:9px;flex:1}
+      .ztrEventBody h3{font-size:15px;line-height:1.35;margin:0;color:#fff;overflow-wrap:anywhere}
+      .ztrEventMeta{display:flex;gap:7px;align-items:flex-start;color:#b5c6b9;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+      .ztrEventMeta svg{flex:none;margin-top:2px;color:#b7ff22}
+      .ztrEventCategories{display:flex;flex-wrap:wrap;gap:5px}
+      .ztrEventCategories span{border:1px solid #294331;border-radius:5px;padding:3px 7px;font-size:10px;color:#c8d7ca}
+      .ztrEventFooter{margin-top:auto;padding-top:10px;border-top:1px solid #294331;display:flex;justify-content:space-between;gap:8px;align-items:center}
+      .ztrEventFooter small{font-size:11px;color:#a2b5a6}
+      .ztrEventFooter button{border-radius:8px;padding:9px 14px;background:#b7ff22;color:#071008;border:0;font-weight:800;cursor:pointer}
+      .ztrEventFooter button:hover{background:#d0ff69}
+      .ztrEventEmpty{grid-column:1/-1;padding:25px;border:1px dashed #294331;border-radius:12px;text-align:center;color:#aab8ae}
+      @media(max-width:820px){.ztrEventGrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @media(max-width:540px){.ztrEventGrid{grid-template-columns:1fr}.ztrEventTools{flex-direction:column;align-items:stretch}.ztrEventTools input,.ztrEventTools select{width:100%;flex:auto}.ztrEventVisual{aspect-ratio:16/9}}
+      @media(prefers-reduced-motion:reduce){.ztrEventCard{transition:none}.ztrEventCard:hover{transform:none}}
+    `;
+    document.head.appendChild(style);
+  }
+  const events = Array.isArray(PUBLIC.events) ? PUBLIC.events : [];
+  const active = events.filter(e => ['Pendaftaran Dibuka','Akan Datang'].includes(e.status)).length;
+  const total = events.reduce((sum,e) => sum + (Number(e.count)||0),0);
+  stats.innerHTML = `<div class="stat"><span class="muted">Event aktif</span><br><b>${active}</b></div><div class="stat"><span class="muted">Total pendaftar</span><br><b>${total}</b></div>`;
+  directory.innerHTML = `<div class="ztrEventTools">
+    <input id="ztrEventSearch" type="search" placeholder="Cari nama event atau lokasi..." aria-label="Cari event">
+    <select id="ztrEventFilter" aria-label="Filter status"><option value="all">Semua status</option><option value="Pendaftaran Dibuka">Pendaftaran Dibuka</option><option value="Akan Datang">Akan Datang</option><option value="Expired">Expired</option><option value="Ditutup">Ditutup</option></select>
+    <select id="ztrEventOrder" aria-label="Urutkan event"><option value="soon">Tanggal terdekat</option><option value="latest">Tanggal terjauh</option><option value="az">Nama A–Z</option></select>
+  </div><div id="ztrEventGrid" class="ztrEventGrid"></div>`;
+  const icon = (name) => name==='calendar'
+    ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18"/></svg>'
+    : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>';
+  function draw() {
+    const term = String($('ztrEventSearch')?.value||'').toLowerCase().trim();
+    const status = $('ztrEventFilter')?.value || 'all';
+    const order = $('ztrEventOrder')?.value || 'soon';
+    const filtered = events.filter(e => (status==='all'||e.status===status) &&
+      (`${e.name||''} ${e.location||''}`).toLowerCase().includes(term));
+    filtered.sort((a,b)=>order==='az'?String(a.name||'').localeCompare(String(b.name||'')):
+      order==='latest'?String(b.date||'').localeCompare(String(a.date||'')):
+      String(a.date||'9999').localeCompare(String(b.date||'9999')));
+    $('ztrEventGrid').innerHTML = filtered.length ? filtered.map(event=>{
+      const banner = String(event.banner||'').toLowerCase().startsWith('https://') ? String(event.banner) : '';
+      const visual = banner ? `<img src="${esc(banner)}" alt="Banner ${esc(event.name||'Event')}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><div class="ztrEventFallback" style="display:none">${esc(event.name||'ZTR RACE')}</div>`
+        : `<div class="ztrEventFallback">${esc(event.name||'ZTR RACE')}</div>`;
+      return `<article class="ztrEventCard">
+        <div class="ztrEventVisual">${visual}<span class="ztrEventStatus">${esc(event.status||'Info Event')}</span></div>
+        <div class="ztrEventBody"><h3>${esc(event.name||'Event')}</h3>
+          <div class="ztrEventMeta">${icon('calendar')}<span>${esc(formatDateID(event.date))}</span></div>
+          <div class="ztrEventMeta">${icon('pin')}<span>${esc(event.location||'Lokasi belum tersedia')}</span></div>
+          <div class="ztrEventCategories">${(Array.isArray(event.categories)?event.categories:[]).map(c=>`<span>${esc(c)}</span>`).join('')}</div>
+          <div class="ztrEventFooter"><small>${Number(event.count)||0} pengajuan ZTR</small>
+            ${event.status==='Pendaftaran Dibuka'?`<button type="button" data-register-event="${esc(event.id)}">Daftar Flyer</button>`:''}
+          </div></div></article>`;
+    }).join('') : '<div class="ztrEventEmpty">Tidak ada event yang sesuai pencarian.</div>';
+  }
+  ['ztrEventSearch','ztrEventFilter','ztrEventOrder'].forEach(id => {
+    const el = $(id); if (el) el.addEventListener(id==='ztrEventSearch'?'input':'change',draw);
+  });
+  draw();
+}
+
+/* =========================================================
+   MEMBER REGISTRATION
+========================================================= */
+
+function updateSelectedEvent() {
+  const event = PUBLIC.events.find(
+    item => item.id === $('regEvent')?.value
+  );
+
+  const category = $('regCategory');
+  const raceDate = $('raceDate');
+
+  if (!category || !raceDate) return;
+
+  category.innerHTML =
+    '<option value="">Pilih kategori</option>';
+
+  raceDate.value = '';
+  renderSelectedEventDetail(event);
+
+  if (!event) return;
+
+  category.innerHTML += (event.categories || [])
+    .map(item => `
+      <option value="${esc(item)}">
+        ${esc(item)}
+      </option>
+    `)
+    .join('');
+
+  raceDate.value = normalizeDateInput(event.date);
+}
+
+
+
+function renderSelectedEventDetail(event){
+  const box=$('selectedEventDetail');
+  if(!box)return;
+  if(!event){box.classList.add('hidden');box.innerHTML='';return}
+  const banner=event.banner
+    ? `<div class="selectedEventBanner"><img src="${esc(event.banner)}" alt="${esc(event.name)}" loading="lazy"></div>`
+    : `<div class="selectedEventBanner selectedEventBannerFallback"><span>ZTR</span></div>`;
+  const official=event.registrationUrl
+    ? `<a class="btn primary selectedEventOfficial" href="${esc(event.registrationUrl)}" target="_blank" rel="noopener noreferrer">Daftar di Website Resmi </a>`
+    : '';
+  box.innerHTML=`<article class="selectedEventCard">
+    ${banner}
+    <div class="selectedEventInfo">
+      <span class="sectionEyebrow">EVENT YANG DIPILIH</span>
+      <h2>${esc(event.name)}</h2>
+      <div class="selectedEventMeta">
+        <div><span>📅</span><p><small>Tanggal Race</small><b>${esc(formatDateID(event.date))}</b></p></div>
+        <div><span>◷</span><p><small>Waktu</small><b>${esc(event.time ? event.time+' WIB' : 'Belum diinformasikan')}</b></p></div>
+        <div><span>⌖</span><p><small>Lokasi</small><b>${esc(event.location||'Belum diinformasikan')}</b></p></div>
+      </div>
+      ${official}
+      ${event.registrationUrl?'':'<small class="selectedEventNoLink">Link pendaftaran resmi belum tersedia.</small>'}
+    </div>
+  </article>`;
+  box.classList.remove('hidden');
+}
+
+function filterEventSearch() {
+  const search = $('eventSearch');
+  const select = $('regEvent');
+
+  if (!search || !select) return;
+
+  const query = search.value
+    .trim()
+    .toLowerCase();
+
+  const selected = select.value;
+
+  const events = PUBLIC.events.filter(event =>
+    event.status === 'Pendaftaran Dibuka' &&
+    event.name.toLowerCase().includes(query)
+  );
+
+  renderEventSelect(events, selected);
+}
+
+
+function fileData(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+
+    reader.onload = () => resolve(reader.result);
+
+    reader.onerror = () =>
+      reject(
+        new Error('Foto gagal dibaca.')
+      );
+
+    reader.readAsDataURL(file);
+  });
+}
+
+
+/* ZTR SUCCESS CARD — tema hijau neon; tidak mengubah backend */
+let ztrSuccessPreviousFocus = null;
+function ztrCloseRegistrationSuccess() {
+  const modal = document.getElementById('ztrRegistrationSuccessModal');
+  if (!modal) return;
+  modal.remove();
+  document.body.classList.remove('ztrRegistrationSuccessOpen');
+  if (ztrSuccessPreviousFocus && ztrSuccessPreviousFocus.isConnected) ztrSuccessPreviousFocus.focus();
+  ztrSuccessPreviousFocus = null;
+}
+function ztrShowRegistrationSuccess(code) {
+  ztrCloseRegistrationSuccess();
+  ztrSuccessPreviousFocus = document.activeElement;
+  const modal = document.createElement('div');
+  modal.id = 'ztrRegistrationSuccessModal';
+  modal.className = 'ztrRegistrationSuccessModal';
+  modal.setAttribute('role', 'presentation');
+  modal.innerHTML = `
+    <div class="ztrSuccessBackdrop" data-ztr-success-close></div>
+    <section class="ztrSuccessCard" role="dialog" aria-modal="true" aria-labelledby="ztrSuccessTitle" aria-describedby="ztrSuccessDescription" tabindex="-1">
+      <button type="button" class="ztrSuccessClose" data-ztr-success-close aria-label="Tutup notifikasi">&times;</button>
+      <div class="ztrSuccessCheck" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M12 24l8 8 16-17" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+      <div class="ztrSuccessEyebrow">REGISTRATION COMPLETE</div>
+      <h2 id="ztrSuccessTitle">Pendaftaran Berhasil!</h2>
+      <p id="ztrSuccessDescription">Data kamu berhasil dikirim. Flyer akan diproses tim ZTR sesuai antrean.</p>
+      <div class="ztrSuccessCodeBox"><span>KODE PENDAFTARAN</span><strong id="ztrSuccessCode">${esc(code || 'Kode belum tersedia')}</strong><small>Simpan kode ini untuk tracking flyer</small></div>
+      <div class="ztrSuccessActions">
+        <button type="button" class="ztrSuccessCopy" id="ztrSuccessCopy" ${code ? '' : 'disabled'}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><span>Salin Kode</span></button>
+        <button type="button" class="ztrSuccessTrack" id="ztrSuccessTrack"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><span>Tracking Flyer</span></button>
+      </div>
+      <button type="button" class="ztrSuccessDone" data-ztr-success-close>Selesai</button>
+    </section>`;
+  document.body.appendChild(modal);
+  document.body.classList.add('ztrRegistrationSuccessOpen');
+  const card = modal.querySelector('.ztrSuccessCard');
+  card.focus();
+  modal.querySelectorAll('[data-ztr-success-close]').forEach(el => el.addEventListener('click', ztrCloseRegistrationSuccess));
+  modal.querySelector('#ztrSuccessTrack').addEventListener('click', () => {
+    ztrCloseRegistrationSuccess();
+    setView('tracking');
+    const query = document.getElementById('trackQuery');
+    if (query && code) query.value = code;
+    if (query) query.focus();
+  });
+  modal.querySelector('#ztrSuccessCopy').addEventListener('click', async e => {
+    if (!code) return;
+    const button = e.currentTarget;
+    try {
+      if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(code);
+      else {
+        const temp = document.createElement('textarea');
+        temp.value = code; temp.style.position = 'fixed'; temp.style.opacity = '0';
+        document.body.appendChild(temp); temp.select();
+        const copied = document.execCommand('copy'); temp.remove();
+        if (!copied) throw new Error('Copy tidak didukung');
+      }
+      button.querySelector('span').textContent = 'Tersalin!';
+    } catch (_) {
+      button.querySelector('span').textContent = 'Salin manual';
+      const selection = window.getSelection();
+      const range = document.createRange(); range.selectNodeContents(modal.querySelector('#ztrSuccessCode'));
+      selection.removeAllRanges(); selection.addRange(range);
+    }
+  });
+  modal.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); ztrCloseRegistrationSuccess(); }
+    if (e.key === 'Tab') {
+      const items = Array.from(modal.querySelectorAll('button:not([disabled])'));
+      const first = items[0], last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    }
+  });
+}
+
+async function submitRegistration(event) {
+  event.preventDefault();
+
+  const form = event.currentTarget;
+  const data = new FormData(form);
+
+  const file = form.elements.photo.files[0];
+
+  if (!file) {
+    notice(
+      'Pilih foto HD runner.',
+      'error'
+    );
+
+    return;
+  }
+
+  const allowedTypes = [
+    'image/jpeg',
+    'image/png',
+    'image/webp'
+  ];
+
+  if (!allowedTypes.includes(file.type)) {
+    notice(
+      'Foto harus JPG, PNG, atau WebP.',
+      'error'
+    );
+
+    return;
+  }
+
+  if (file.size > 5 * 1024 * 1024) {
+    notice(
+      'Ukuran foto maksimum 5 MB.',
+      'error'
+    );
+
+    return;
+  }
+
+  const button = $('registerSubmit');
+
+  button.disabled = true;
+  button.textContent = 'Menyimpan…';
+
+  try {
+    const result = await server(
+      'registerRunner',
+      {
+        name: data.get('name'),
+        instagram: data.get('instagram'),
+        email: data.get('email'),
+        eventId: data.get('eventId'),
+        category: data.get('category'),
+
+        photo: {
+          name: file.name,
+          type: file.type,
+          data: await fileData(file)
+        }
+      }
+    );
+
+    // Success ditampilkan sebagai modal, bukan notice di bawah form.
+    const resultBox = $('registerResult');
+    if (resultBox) resultBox.innerHTML = '';
+    ztrShowRegistrationSuccess(result && result.code ? String(result.code) : '');
+
+    form.reset();
+
+    $('raceDate').value = '';
+
+    $('regCategory').innerHTML =
+      '<option value="">Pilih kategori</option>';
+
+    await loadPublic();
+
+  } catch (error) {
+
+    notice(
+      'Pendaftaran gagal: ' + error.message,
+      'error'
+    );
+
+  } finally {
+
+    button.disabled = false;
+    button.textContent = 'Simpan pengajuan';
+
+  }
+}
+
+
+/* =========================================================
+   TRACKING FLYER
+========================================================= */
+
+/* Tracking modal: dibuat saat diperlukan, tanpa mengubah MemberApp.html. */
+let ztrTrackingBusy = false;
+function ztrTrackingModalInit() {
+  if (document.getElementById('ztrTrackingOverlay')) return;
+  const style = document.createElement('style');
+  style.textContent = `
+    #ztrTrackingOverlay{position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.83);display:none;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;backdrop-filter:blur(5px)}
+    #ztrTrackingOverlay.ztr-open{display:flex;animation:ztrTrackFade .2s ease-out}
+    #ztrTrackingDialog{position:relative;width:min(100%,560px);max-height:min(90vh,760px);overflow-y:auto;box-sizing:border-box;background:#0b1710;border:1px solid #36553c;border-radius:18px;padding:22px;color:#f4fff5;box-shadow:0 25px 90px rgba(0,0,0,.6);animation:ztrTrackPop .25s ease-out}
+    .ztr-track-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:18px}
+    .ztr-track-kicker{font-size:10px;letter-spacing:1.4px;color:#b7ff22;font-weight:800}
+    .ztr-track-title{font-size:21px;font-weight:800;margin:4px 0 0}
+    .ztr-track-close{background:#14251a;border:1px solid #36553c;color:#e8ffec;border-radius:9px;width:34px;height:34px;cursor:pointer;font-size:21px;line-height:1}
+    .ztr-track-card{background:#101e15;border:1px solid #2c4834;border-radius:12px;padding:15px;margin:12px 0}
+    .ztr-track-name{font-size:17px;font-weight:800;overflow-wrap:anywhere}
+    .ztr-track-status{display:inline-block;border:1px solid #45683d;border-radius:999px;padding:5px 10px;color:#b7ff22;font-size:11px;font-weight:700;margin-top:9px}
+    .ztr-track-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}
+    .ztr-track-label{font-size:11px;color:#9db3a3;margin-bottom:3px}
+    .ztr-track-value{font-size:13px;font-weight:650;overflow-wrap:anywhere}
+    .ztr-track-progress{height:6px;background:#2b4230;border-radius:99px;overflow:hidden;margin:10px 0}
+    .ztr-track-progress>span{display:block;height:100%;background:#b7ff22;border-radius:99px}
+    .ztr-track-link{display:inline-flex;align-items:center;justify-content:center;background:#b7ff22;color:#071008!important;border-radius:9px;padding:10px 14px;text-decoration:none;font-weight:800;font-size:12px;margin-top:12px}
+    .ztr-track-footer{display:flex;justify-content:flex-end;margin-top:16px}
+    .ztr-track-done{border:1px solid #36553c;background:#14251a;color:#fff;padding:10px 22px;border-radius:9px;cursor:pointer;font-weight:700}
+    .ztr-track-msg{color:#b4c8ba;font-size:13px;line-height:1.6}
+    @keyframes ztrTrackFade{from{opacity:0}to{opacity:1}}
+    @keyframes ztrTrackPop{from{opacity:0;transform:translateY(14px) scale(.97)}to{opacity:1;transform:translateY(0) scale(1)}}
+    @media(max-width:520px){#ztrTrackingDialog{padding:17px;border-radius:14px}.ztr-track-grid{gap:12px}.ztr-track-title{font-size:19px}}
+    @media(prefers-reduced-motion:reduce){#ztrTrackingOverlay.ztr-open,#ztrTrackingDialog{animation:none}}
+  `;
+  document.head.appendChild(style);
+  const overlay = document.createElement('div');
+  overlay.id = 'ztrTrackingOverlay';
+  overlay.setAttribute('aria-hidden','true');
+  overlay.innerHTML = '<div id="ztrTrackingDialog" role="dialog" aria-modal="true" aria-labelledby="ztrTrackingHeading" tabindex="-1"><div class="ztr-track-top"><div><div class="ztr-track-kicker">FLYER TRACKING</div><div class="ztr-track-title" id="ztrTrackingHeading">Hasil Tracking Flyer</div></div><button type="button" class="ztr-track-close" aria-label="Tutup pop-up" data-ztr-track-close>×</button></div><div id="ztrTrackingBody"></div><div class="ztr-track-footer"><button type="button" class="ztr-track-done" data-ztr-track-close>Tutup Detail</button></div></div>';
+  document.body.appendChild(overlay);
+  overlay.addEventListener('click', event => {
+    if (event.target === overlay || event.target.closest('[data-ztr-track-close]')) ztrTrackingModalClose();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && overlay.classList.contains('ztr-open')) ztrTrackingModalClose();
+  });
+}
+let ztrTrackingPreviousFocus = null;
+function ztrTrackingModalOpen(html) {
+  ztrTrackingModalInit();
+  ztrTrackingPreviousFocus = document.activeElement;
+  document.getElementById('ztrTrackingBody').innerHTML = html;
+  const overlay = document.getElementById('ztrTrackingOverlay');
+  overlay.classList.add('ztr-open');
+  overlay.setAttribute('aria-hidden','false');
+  document.getElementById('ztrTrackingDialog').focus();
+}
+function ztrTrackingModalClose() {
+  const overlay = document.getElementById('ztrTrackingOverlay');
+  if (!overlay) return;
+  overlay.classList.remove('ztr-open');
+  overlay.setAttribute('aria-hidden','true');
+  if (ztrTrackingPreviousFocus && ztrTrackingPreviousFocus.focus) ztrTrackingPreviousFocus.focus();
+}
+function ztrTrackingProgress(status) {
+  const steps = ['Pengajuan Masuk','Menunggu Verifikasi','Antrean Desain','Proses Desain','Perlu Revisi','Siap Posting','Sudah Posting'];
+  const i = steps.indexOf(String(status || ''));
+  if (i < 0) return '';
+  const percent = Math.round((i+1)/steps.length*100);
+  return `<div style="margin-top:16px"><div class="ztr-track-label">PROGRESS FLYER</div><div class="ztr-track-progress"><span style="width:${percent}%"></span></div><div class="ztr-track-label">Status saat ini: ${esc(status)}</div></div>`;
+}
+function ztrTrackingCard(item) {
+  return `<div class="ztr-track-card">
+    <div class="ztr-track-name">${esc(item.name || '-')}</div>
+    <span class="ztr-track-status">${esc(item.status || 'Pengajuan Masuk')}</span>
+    <div class="ztr-track-grid">
+      <div><div class="ztr-track-label">Kode Registrasi</div><div class="ztr-track-value">${esc(item.code || '-')}</div></div>
+      <div><div class="ztr-track-label">Kategori</div><div class="ztr-track-value">${esc(item.category || '-')}</div></div>
+      <div><div class="ztr-track-label">Event</div><div class="ztr-track-value">${esc(item.event || '-')}</div></div>
+      <div><div class="ztr-track-label">Tanggal Race</div><div class="ztr-track-value">${esc(item.date ? formatDateID(item.date) : '-')}</div></div>
+    </div>
+    ${ztrTrackingProgress(item.status)}
+    ${item.post && String(item.status || '') === 'Sudah Posting' ? `<a class="ztr-track-link" href="${esc(item.post)}" target="_blank" rel="noopener noreferrer">Lihat Posting Instagram ↗</a>` : ''}
+  </div>`;
+}
+async function track() {
+  if (ztrTrackingBusy) return;
+  const query = ($('trackQuery')?.value || '').trim();
+  const email = ($('trackEmail')?.value || '').trim();
+  if (!query || !email) {
+    ztrTrackingModalOpen('<p class="ztr-track-msg">Masukkan nama/event/kode pendaftaran dan email verifikasi terlebih dahulu.</p>');
+    return;
+  }
+  ztrTrackingBusy = true;
+  const button = $('trackButton');
+  const oldLabel = button ? button.textContent : '';
+  if (button) { button.disabled = true; button.textContent = 'Mencari pengajuan…'; }
+  const resultBox = $('trackResults');
+  if (resultBox) resultBox.innerHTML = '';
+  try {
+    const result = await server('searchMyFlyer', query, email, {
+      eventStatus: $('trackStatus')?.value || 'Semua',
+      sort: $('trackSort')?.value || 'new'
+    });
+    const items = Array.isArray(result?.results) ? result.results : [];
+    if (!items.length) {
+      ztrTrackingModalOpen('<p class="ztr-track-msg">Pengajuan tidak ditemukan. Pastikan kode/nama event dan email sesuai dengan data pendaftaran.</p>');
+    } else {
+      ztrTrackingModalOpen(`<p class="ztr-track-msg">${items.length} pengajuan ditemukan untuk email yang diverifikasi.</p>` + items.map(ztrTrackingCard).join(''));
+    }
+  } catch (error) {
+    ztrTrackingModalOpen(`<p class="ztr-track-msg">Pencarian gagal: ${esc(error?.message || 'Terjadi kesalahan.')}</p>`);
+  } finally {
+    ztrTrackingBusy = false;
+    if (button) { button.disabled = false; button.textContent = oldLabel; }
+  }
+}
+
+
+/* =========================================================
+   ADMIN
+========================================================= */
+
+async function loadAdmin() {
+  notice('Memuat Admin Console…');
+
+  try {
+    ADMIN = await server('getAdminBundle');
+
+    renderAdmin();
+
+    notice('');
+
+  } catch (error) {
+
+    notice(
+      'Admin gagal dimuat: ' + error.message,
+      'error'
+    );
+
+  }
+}
+
+
+function renderAdmin() {
+  const dashboard = ADMIN.dashboard;
+  const user = dashboard.user;
+  const stats = dashboard.stats;
+
+  $('adminIdentity').textContent =
+    `${user.name || user.email} · ${user.role}`;
+
+
+  /* ---------------- DASHBOARD ---------------- */
+
+ $('adminDashboardStats').innerHTML = `
+  <div class="adminStatsGrid">
+
+    <div class="adminStatCard">
+      <div class="adminStatLabel">
+        Pengajuan baru
+      </div>
+
+      <div class="adminStatValue">
+        ${stats.newSubmissions ?? 0}
+      </div>
+
+      <div class="adminStatLine"></div>
+    </div>
+
+
+    <div class="adminStatCard">
+      <div class="adminStatLabel">
+        Flyer dalam proses
+      </div>
+
+      <div class="adminStatValue">
+        ${stats.inProgress ?? 0}
+      </div>
+
+      <div class="adminStatLine"></div>
+    </div>
+
+
+    <div class="adminStatCard">
+      <div class="adminStatLabel">
+        Event aktif
+      </div>
+
+      <div class="adminStatValue">
+        ${stats.activeEvents ?? 0}
+      </div>
+
+      <div class="adminStatLine"></div>
+    </div>
+
+
+    <div class="adminStatCard">
+      <div class="adminStatLabel">
+        Siap posting
+      </div>
+
+      <div class="adminStatValue">
+        ${
+          ADMIN.flyers
+            .filter(item => item.status === 'Siap Posting')
+            .length
+        }
+      </div>
+
+      <div class="adminStatLine"></div>
+    </div>
+
+  </div>
+`;
+
+
+  /* ---------------- RUNNERS — COMPACT MANAGEMENT ---------------- */
+  renderCompactAdminRunners();
+
+
+  /* ---------------- MASTER EVENT ---------------- */
+
+ $('adminEventsContent').innerHTML = `
+    <div class="panel panelPad">
+
+      <div class="ztrV7EventHeading"><div><span class="sectionEyebrow">RACE OPERATIONS</span><h2>Master Event</h2><p class="muted">Kelola kalender race dan pendaftaran.</p></div><span class="ztrV7EventTotal">${ADMIN.events.length} Event</span></div>
+      <details id="ztrV7EventEditor" class="ztrV7Editor"><summary><span>＋ Tambah / Edit Event</span><small>Klik untuk membuka formulir event</small></summary>
+      <form id="eventForm" class="form">
+
+        <input
+          type="hidden"
+          name="id"
+        >
+
+        <div class="field">
+          <label for="eventName">
+            Nama event
+          </label>
+
+          <input
+            id="eventName"
+            name="name"
+            required
+            maxlength="150"
+          >
+        </div>
+        ${dateDropdownHtml('eventDate', 'Tanggal race', '', true)}
+
+
+        <div class="field">
+          <label for="eventLocation">
+            Lokasi
+          </label>
+
+          <input
+            id="eventLocation"
+            name="location"
+            maxlength="200"
+          >
+        </div>
+
+
+        <div class="field">
+          <label for="eventTime">Waktu race</label>
+          <input id="eventTime" name="time" type="time" step="60">
+          <small class="muted">Contoh: 05:30</small>
+        </div>
+
+        <div class="field">
+          <label for="eventRegistrationUrl">Link pendaftaran resmi</label>
+          <input id="eventRegistrationUrl" name="registrationUrl" type="url" placeholder="https://website-resmi-event.com/...">
+          <small class="muted">Tombol website resmi hanya muncul jika link ini diisi.</small>
+        </div>
+
+        <div class="field">
+          <label for="eventCategories">
+            Kategori (pisahkan koma)
+          </label>
+
+          <input
+            id="eventCategories"
+            name="categories"
+            value="5K, 10K, 21K, 42K"
+            required
+          >
+        </div>
+        ${dateDropdownHtml('eventOpen', 'Buka pendaftaran')}
+        ${dateDropdownHtml('eventClose', 'Tutup pendaftaran')}
+
+
+        <div class="field">
+          <label for="eventBanner">
+            Banner URL HTTPS
+          </label>
+
+          <input
+            id="eventBanner"
+            name="banner"
+            type="url"
+            placeholder="https://..."
+          >
+        </div>
+
+
+        <div class="field">
+          <label>
+            <input
+              style="width:auto"
+              name="enabled"
+              type="checkbox"
+              checked
+            >
+            Event aktif
+          </label>
+        </div>
+
+
+        <div class="field full">
+          <label for="eventDescription">
+            Deskripsi
+          </label>
+
+          <textarea
+            id="eventDescription"
+            name="description"
+            maxlength="3000"
+          ></textarea>
+        </div>
+
+
+        <div class="field full actions">
+          <button
+            class="btn primary"
+            type="submit"
+          >
+            Simpan Event
+          </button>
+
+          <button
+            class="btn"
+            type="button"
+            id="resetEventForm"
+          >
+            Event Baru
+          </button>
+        </div>
+
+      </form>
+      </details>
+
+      <div class="section ztrV7EventList">
+
+        <div class="ztrV8ListHeading"><h3>Daftar Event</h3><span id="ztrV8EventResultCount" class="ztrV8ResultCount" aria-live="polite">${ADMIN.events.length} event ditampilkan</span></div>
+        <div class="ztrV8EventTools" role="search" aria-label="Cari dan filter event">
+          <label class="ztrV8SearchField"><span class="ztrV8VisuallyHidden">Cari event</span><input id="ztrV8EventSearch" type="search" autocomplete="off" placeholder="Cari nama event, lokasi, atau kategori…" aria-label="Cari event"></label>
+          <select id="ztrV8EventStatus" aria-label="Filter status event"><option value="all">Semua status</option><option value="open">Pendaftaran dibuka</option><option value="upcoming">Akan datang</option><option value="closed">Ditutup</option><option value="expired">Expired</option><option value="inactive">Nonaktif</option></select>
+          <select id="ztrV8EventSort" aria-label="Urutkan event"><option value="date-asc">Race terdekat</option><option value="date-desc">Race terjauh</option><option value="name-asc">Nama A–Z</option><option value="name-desc">Nama Z–A</option></select>
+          <button type="button" id="ztrV8EventReset" class="btn ztrV8ResetButton">Reset</button>
+        </div>
+        <div id="ztrV8EventRows">
+        ${
+          ADMIN.events.length
+            ? ADMIN.events.map(event => `
+              <div class="event" data-ztr-v8-event-row data-search="${esc([event.name,event.location,(event.categories||[]).join(' '),event.status].join(' ').toLocaleLowerCase('id-ID'))}" data-status="${esc(event.status)}" data-date="${esc(normalizeDateInput(event.date))}" data-name="${esc(event.name.toLocaleLowerCase('id-ID'))}">
+
+                <div>
+                  <b>${esc(event.name)}</b>
+
+                  <div class="muted">
+                    ${esc(formatDateID(event.date))}
+                    ·
+                    ${esc(event.location || '-')}
+                  </div>
+
+                  <div class="muted">
+                    ${esc(event.categories.join(', '))}
+                  </div>
+                </div>
+
+                <div>
+                  <span class="badge">
+                    ${esc(event.status)}
+                  </span>
+
+                  <div class="muted">
+                    ${Number(event.count || 0)}
+                    pengajuan
+                  </div>
+
+                  <button
+                    type="button"
+                    class="btn"
+                    data-edit-event="${esc(event.id)}"
+                  >
+                    Edit
+                  </button>
+                </div>
+
+              </div>
+            `).join('')
+            : '<p class="muted">Belum ada event.</p>'
+        }
+        </div>
+        <div id="ztrV8EventEmpty" class="ztrV8Empty hidden">Tidak ada event yang cocok. Coba kata kunci atau filter lain.</div>
+
+      </div>
+
+    </div>
+  `;
+  setupZtrV8EventSearch();
+
+  /* ---------------- FLYERS — COMPACT MANAGEMENT ---------------- */
+  renderCompactAdminFlyers();
+
+  /* ---------------- MEDIA & FOTO ---------------- */
+  renderAdminMedia();
+  renderAdminContent();
+  renderAdminSupport();
+  renderAdminFinishers();
+  renderAdminAbout();
+
+
+  /* ---------------- ACTIVATE FORM EVENTS ---------------- */
+
+  const eventForm = $('eventForm');
+
+  if (eventForm) {
+    eventForm.addEventListener(
+      'submit',
+      saveEventForm
+    );
+  }
+
+
+  const resetButton = $('resetEventForm');
+
+  if (resetButton) {
+    resetButton.addEventListener(
+      'click',
+      resetEventForm
+    );
+  }
+}
+
+
+/* =========================================================
+   ADMIN REFRESH
+========================================================= */
+
+async function refreshAdmin() {
+  ADMIN = await server('getAdminBundle');
+
+  renderAdmin();
+}
+
+
+/* =========================================================
+   RUNNER ADMIN
+========================================================= */
+
+/* =========================================================
+   RUNNER ADMIN — RINGKAS, FILTER, DETAIL
+========================================================= */
+let runnerFilter='Semua';
+let runnerSearch='';
+let runnerOpenId='';
+
+function injectRunnerAdminStyles(){
+  if(document.getElementById('ztrRunnerCompactStyles'))return;
+  const style=document.createElement('style');
+  style.id='ztrRunnerCompactStyles';
+  style.textContent=`
+    .zrcHeader{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+    .zrcHeader h2{margin:0 0 4px}
+    .zrcStats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:14px 0}
+    .zrcStat{padding:12px;background:#0d1b11;border:1px solid #294532;border-radius:10px}
+    .zrcStat strong{display:block;color:#b7ff22;font-size:22px}
+    .zrcStat small{font-size:10px;color:#adc4b4}
+    .zrcSearch{width:100%;margin-bottom:10px}
+    .zrcFilters{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0 15px}
+    .zrcFilter{border:1px solid #294532;border-radius:8px;background:#0c1810;color:#c8d6cd;padding:8px 10px;cursor:pointer;font-size:11px}
+    .zrcFilter.active{border-color:#b7ff22;color:#b7ff22;background:#142316}
+    .zrcRow{border:1px solid #294532;background:#0a150e;border-radius:11px;padding:13px;margin-bottom:9px}
+    .zrcSummary{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
+    .zrcInfo{flex:1;min-width:180px;overflow-wrap:anywhere}
+    .zrcInfo b{font-size:13px;display:block;margin-bottom:5px}
+    .zrcInfo .muted{font-size:11px;line-height:1.6}
+    .zrcActions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .zrcBadge{border:1px solid #36503b;border-radius:99px;padding:6px 9px;color:#b7ff22;font-size:10px;font-weight:700}
+    .zrcBadge.cancelled{color:#ffb0a0;border-color:#7a453e}
+    .zrcDetail{border-top:1px solid #294532;margin-top:13px;padding-top:13px}
+    .zrcDetail .form{margin-top:10px}
+    .zrcEmpty{padding:20px;text-align:center;border:1px dashed #294532;border-radius:10px;color:#9bb4a2}
+    @media(max-width:650px){.zrcStats{grid-template-columns:repeat(2,minmax(0,1fr))}.zrcActions{width:100%;justify-content:space-between}}
+  `;
+  document.head.appendChild(style);
+}
+function renderCompactAdminRunners(){
+  const root=$('adminRunnersContent');if(!root)return;
+  injectRunnerAdminStyles();
+  const all=Array.isArray(ADMIN?.runners)?ADMIN.runners:[];
+  const q=runnerSearch.trim().toLowerCase();
+  const filters=['Semua','Menunggu','Valid','Perlu Perbaikan','Ditolak','Dibatalkan'];
+  const filtered=all.filter(r=>{
+    const status=r.cancelled?'Dibatalkan':String(r.validation||'Menunggu');
+    return (runnerFilter==='Semua'||runnerFilter===status)&&(!q||[r.name,r.email,r.code,r.event,r.category].some(v=>String(v||'').toLowerCase().includes(q)));
+  });
+  const count=status=>all.filter(r=>(r.cancelled?'Dibatalkan':String(r.validation||'Menunggu'))===status).length;
+  root.innerHTML=`<div class="panel panelPad">
+    <div class="zrcHeader"><div><h2>Data Runner</h2><div class="muted">Kelola pendaftaran, validasi, dan pembatalan anggota</div></div><span class="zrcBadge">${all.length} Pengajuan</span></div>
+    <div class="zrcStats">
+      <div class="zrcStat"><strong>${all.length}</strong><small>Total Pengajuan</small></div>
+      <div class="zrcStat"><strong>${count('Menunggu')}</strong><small>Menunggu</small></div>
+      <div class="zrcStat"><strong>${count('Valid')}</strong><small>Valid</small></div>
+      <div class="zrcStat"><strong>${count('Dibatalkan')}</strong><small>Dibatalkan</small></div>
+    </div>
+    <input class="zrcSearch" id="zrcSearch" aria-label="Cari data runner" placeholder="Cari nama, email, kode, atau event..." value="${esc(runnerSearch)}">
+    <div class="zrcFilters">${filters.map(f=>`<button type="button" class="zrcFilter ${runnerFilter===f?'active':''}" data-runner-filter="${esc(f)}">${esc(f)}</button>`).join('')}</div>
+    <div>${filtered.length?filtered.map(r=>`<article class="zrcRow">
+      <div class="zrcSummary"><div class="zrcInfo"><b>${esc(r.name||'Tanpa nama')}</b><div class="muted">${esc(r.event||'Tanpa event')}</div><div class="muted">${esc(r.code||'-')} · ${esc(r.category||'-')}</div></div>
+      <div class="zrcActions"><span class="zrcBadge ${r.cancelled?'cancelled':''}">${esc(r.cancelled?'Dibatalkan':r.validation||'Menunggu')}</span><button type="button" class="btn" data-runner-detail="${esc(r.id)}" aria-expanded="${runnerOpenId===String(r.id)}">${runnerOpenId===String(r.id)?'Tutup Detail':'Lihat Detail'}</button></div></div>
+      ${runnerOpenId===String(r.id)?`<div class="zrcDetail"><div class="muted">Email: ${esc(r.email||'-')}</div><div class="form section">
+        <div class="field"><label>Status validasi</label><select data-validation="${esc(r.id)}">${['Menunggu','Valid','Perlu Perbaikan','Ditolak'].map(v=>`<option value="${esc(v)}" ${v===r.validation?'selected':''}>${esc(v)}</option>`).join('')}</select></div>
+        <div class="field"><label>Alasan pembatalan</label><input data-cancel-reason="${esc(r.id)}" value="${esc(r.cancelReason||'')}" placeholder="Opsional"></div>
+        <div class="field"><label><input style="width:auto" type="checkbox" data-cancel="${esc(r.id)}" ${r.cancelled?'checked':''}> Dibatalkan</label></div>
+        <div class="field"><button type="button" class="btn primary" data-save-runner="${esc(r.id)}">Simpan Perubahan</button></div>
+      </div></div>`:''}
+    </article>`).join(''):'<div class="zrcEmpty">Tidak ada runner untuk pencarian atau filter ini.</div>'}</div>
+  </div>`;
+  const search=$('zrcSearch');if(search)search.addEventListener('input',()=>{
+    runnerSearch=search.value;
+    clearTimeout(window.zrcSearchTimer);
+    window.zrcSearchTimer=setTimeout(()=>{
+      const pos=search.selectionStart;
+      renderCompactAdminRunners();
+      const next=$('zrcSearch');if(next){next.focus();try{next.setSelectionRange(pos,pos)}catch(e){}}
+    },220);
+  });
+}
+
+/* Runner save feedback: centered card, no external dependencies. */
+function ztrRunnerSaveModal(message, isError) {
+  let style = document.getElementById('ztr-runner-modal-css');
+  if (!style) {
+    style = document.createElement('style');
+    style.id = 'ztr-runner-modal-css';
+    style.textContent = `
+      .ztr-rm-overlay{position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.76);display:flex;align-items:center;justify-content:center;padding:20px;animation:ztrRmFade .2s ease}
+      .ztr-rm-card{width:min(100%,390px);box-sizing:border-box;text-align:center;border:1px solid #31523a;border-radius:18px;background:#0b1710;padding:30px 23px;box-shadow:0 22px 70px rgba(0,0,0,.55);animation:ztrRmPop .28s cubic-bezier(.2,.8,.2,1)}
+      .ztr-rm-icon{width:66px;height:66px;border-radius:50%;margin:0 auto 16px;display:grid;place-items:center;background:#b7ff22;color:#071008;font-size:34px;font-weight:800;animation:ztrRmPulse .5s ease}
+      .ztr-rm-overlay.error .ztr-rm-icon{background:#ff746b;color:#200807}
+      .ztr-rm-title{color:#f3fff3;font-size:20px;font-weight:800;margin:0 0 8px}
+      .ztr-rm-desc{color:#a9c2b0;font-size:13px;line-height:1.6;overflow-wrap:anywhere;margin:0 0 22px}
+      .ztr-rm-close{border:0;border-radius:9px;background:#b7ff22;color:#071008;font-weight:800;padding:12px 22px;min-width:140px;cursor:pointer}
+      .ztr-rm-overlay.error .ztr-rm-close{background:#ff746b}
+      @keyframes ztrRmFade{from{opacity:0}to{opacity:1}}
+      @keyframes ztrRmPop{from{opacity:0;transform:translateY(16px) scale(.95)}to{opacity:1;transform:translateY(0) scale(1)}}
+      @keyframes ztrRmPulse{0%{transform:scale(.65)}65%{transform:scale(1.12)}100%{transform:scale(1)}}
+      @media(prefers-reduced-motion:reduce){.ztr-rm-overlay,.ztr-rm-card,.ztr-rm-icon{animation:none}}
+    `;
+    document.head.appendChild(style);
+  }
+  const previous = document.getElementById('ztr-runner-modal');
+  if (previous) previous.remove();
+  const overlay = document.createElement('div');
+  overlay.id = 'ztr-runner-modal';
+  overlay.className = 'ztr-rm-overlay' + (isError ? ' error' : '');
+  overlay.setAttribute('role', 'alertdialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', isError ? 'Gagal menyimpan' : 'Berhasil disimpan');
+  const card = document.createElement('div');
+  card.className = 'ztr-rm-card';
+  const icon = document.createElement('div');
+  icon.className = 'ztr-rm-icon';
+  icon.textContent = isError ? '!' : '✓';
+  const title = document.createElement('h3');
+  title.className = 'ztr-rm-title';
+  title.textContent = isError ? 'Gagal Menyimpan' : 'Berhasil Disimpan!';
+  const description = document.createElement('p');
+  description.className = 'ztr-rm-desc';
+  description.textContent = message;
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'ztr-rm-close';
+  close.textContent = 'Oke, Mengerti';
+  const dismiss = () => { overlay.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = e => { if (e.key === 'Escape') dismiss(); };
+  close.addEventListener('click', dismiss);
+  overlay.addEventListener('click', e => { if (e.target === overlay) dismiss(); });
+  card.append(icon, title, description, close);
+  overlay.appendChild(card);
+  document.body.appendChild(overlay);
+  document.addEventListener('keydown', onKey);
+  close.focus();
+}
+
+async function saveRunner(id) {
+  const button = Array.from(document.querySelectorAll('[data-save-runner]'))
+    .find(el => el.dataset.saveRunner === id);
+  if (button && button.disabled) return;
+  if (button) { button.disabled = true; button.textContent = 'Menyimpan...'; }
+  try {
+    const validation = document.querySelector(`[data-validation="${CSS.escape(id)}"]`);
+    const cancelled = document.querySelector(`[data-cancel="${CSS.escape(id)}"]`);
+    const reason = document.querySelector(`[data-cancel-reason="${CSS.escape(id)}"]`);
+    await server('updateRunnerAdmin', {
+      id,
+      validation: validation?.value || 'Menunggu',
+      cancelled: !!cancelled?.checked,
+      cancelReason: reason?.value || ''
+    });
+    runnerOpenId = '';
+    try { await refreshAdmin(); }
+    catch (refreshError) { console.warn('Data tersimpan, tetapi refresh gagal:', refreshError); }
+    ztrRunnerSaveModal('Perubahan data runner berhasil disimpan.', false);
+  } catch (error) {
+    ztrRunnerSaveModal('Data belum tersimpan. ' + (error?.message || String(error)), true);
+  } finally {
+    if (button && button.isConnected) { button.disabled = false; button.textContent = 'Simpan Perubahan'; }
+  }
+}
+
+
+/* =========================================================
+   FLYER ADMIN — COMPACT LIST + DETAIL + FILTER
+========================================================= */
+let flyerFilter='Semua';
+let flyerSearch='';
+let flyerOpenId='';
+
+function injectFlyerAdminStyles(){
+  if(document.getElementById('ztrFlyerCompactStyles'))return;
+  const style=document.createElement('style');
+  style.id='ztrFlyerCompactStyles';
+  style.textContent=`
+    .zfcHead{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:15px}
+    .zfcHead h2{margin:0 0 5px}
+    .zfcTools{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:15px}
+    .zfcTools input{flex:1 1 210px;min-width:0}
+    .zfcFilters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+    .zfcFilter{background:#0c1810;color:#c8d6cd;border:1px solid #294532;border-radius:8px;padding:8px 10px;cursor:pointer;font-size:11px}
+    .zfcFilter.active{color:#b7ff22;border-color:#b7ff22;background:#142316}
+    .zfcRow{border:1px solid #294532;border-radius:12px;padding:13px;margin:9px 0;background:#0a150e}
+    .zfcSummary{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+    .zfcInfo{flex:1;min-width:190px}
+    .zfcInfo b{display:block;font-size:13px;margin-bottom:5px}
+    .zfcInfo .muted{font-size:11px;line-height:1.5}
+    .zfcActions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .zfcStatus{border:1px solid #36503b;border-radius:99px;padding:6px 9px;color:#b7ff22;font-size:10px;font-weight:700}
+    .zfcDetail{border-top:1px solid #294532;margin-top:13px;padding-top:13px}
+    .zfcDetail .form{margin-top:8px}
+    .zfcStats{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:13px}
+    .zfcStat{flex:1 1 110px;background:#101c13;border:1px solid #294532;border-radius:9px;padding:11px}
+    .zfcStat b{display:block;font-size:20px;color:#b7ff22}
+    .zfcStat small{color:#b1c2b6;font-size:10px}
+    .zfcPhotoPanel{margin:12px 0;padding:12px;border:1px solid #294532;border-radius:12px;background:#0b1910}
+    .zfcPhotoHeader{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+    .zfcPhotoHeader strong{font-size:13px}
+    .zfcPhotoFrame{display:flex;align-items:center;justify-content:center;min-height:120px;max-height:360px;overflow:hidden;border-radius:9px;background:#07110a;border:1px solid #294532}
+    .zfcPhotoFrame img{display:block;max-width:100%;max-height:350px;object-fit:contain}
+    .zfcPhotoActions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+    .zfcPhotoActions .btn{font-size:12px}
+    .zfcPhotoModal{position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;gap:12px}
+    .zfcPhotoModal img{max-width:96vw;max-height:82vh;object-fit:contain}
+    .zfcPhotoModal button{align-self:flex-end}
+    .zfcEmpty{padding:22px;text-align:center;border:1px dashed #294532;border-radius:10px;color:#9bb4a2}
+    @media(max-width:650px){.zfcSummary{align-items:flex-start}.zfcActions{width:100%;justify-content:space-between}.zfcTools>*{width:100%}}
+  `;
+  document.head.appendChild(style);
+}
+
+function flyerGroup_(status){
+  const v=String(status||'').toLowerCase();
+  if(v.includes('posting')&&!v.includes('siap'))return 'Selesai';
+  if(v.includes('siap'))return 'Siap Posting';
+  if(v.includes('proses')||v.includes('desain')||v.includes('revisi'))return 'Diproses';
+  return 'Antrean';
+}
+
+function renderCompactAdminFlyers(){
+  const root=$('adminFlyersContent');
+  if(!root)return;
+  injectFlyerAdminStyles();
+  const all=Array.isArray(ADMIN?.flyers)?ADMIN.flyers:[];
+  const query=flyerSearch.trim().toLowerCase();
+  const filtered=all.filter(f=>{
+    const group=flyerGroup_(f.status);
+    const matchFilter=flyerFilter==='Semua'||flyerFilter===group;
+    const matchQuery=!query||[f.name,f.event,f.code,f.category].some(v=>String(v||'').toLowerCase().includes(query));
+    return matchFilter&&matchQuery;
+  });
+  const count=(g)=>all.filter(f=>flyerGroup_(f.status)===g).length;
+  const filters=['Semua','Antrean','Diproses','Siap Posting','Selesai'];
+  root.innerHTML=`
+    <div class="panel panelPad">
+      <div class="zfcHead">
+        <div><h2>Manajemen Flyer</h2><div class="muted">Ringkasan pengajuan dan progres desain flyer</div></div>
+        <span class="zfcStatus">${all.length} Pengajuan</span>
+      </div>
+      <div class="zfcStats">
+        ${['Antrean','Diproses','Siap Posting','Selesai'].map(g=>`
+          <div class="zfcStat"><b>${count(g)}</b><small>${g}</small></div>
+        `).join('')}
+      </div>
+      <div class="zfcTools">
+        <input id="zfcSearch" placeholder="Cari nama, event, atau kode..." value="${esc(flyerSearch)}" aria-label="Cari pengajuan flyer">
+      </div>
+      <div class="zfcFilters">
+        ${filters.map(g=>`<button type="button" class="zfcFilter ${flyerFilter===g?'active':''}" data-flyer-filter="${esc(g)}">${esc(g)}</button>`).join('')}
+      </div>
+      <div id="zfcList">
+        ${filtered.length?filtered.map(f=>`
+          <div class="zfcRow" data-flyer-row="${esc(f.flyerId)}">
+            <div class="zfcSummary">
+              <div class="zfcInfo">
+                <b>${esc(f.name||'Tanpa nama')}</b>
+                <div class="muted">${esc(f.event||'Tanpa event')}</div>
+                <div class="muted">${esc(f.code||'-')} · ${esc(f.category||'-')} · ${esc(formatDateID(f.raceDate))}</div>
+              </div>
+              <div class="zfcActions">
+                <span class="zfcStatus">${esc(f.status||'Belum diproses')}</span>
+                <button type="button" class="btn" data-flyer-detail="${esc(f.flyerId)}" aria-expanded="${flyerOpenId===String(f.flyerId)}">
+                  ${flyerOpenId===String(f.flyerId)?'Tutup Detail':'Lihat Detail'}
+                </button>
+              </div>
+            </div>
+            ${flyerOpenId===String(f.flyerId)?`
+              <div class="zfcDetail">
+                <div class="muted">Kelola status, PIC, catatan, dan tautan untuk pengajuan ini.</div>
+                <div class="zfcPhotoPanel">
+                  <div class="zfcPhotoHeader"><strong>Foto Anggota</strong><span class="muted">Hanya untuk admin berwenang</span></div>
+                  <div class="zfcPhotoFrame" id="zfcPhotoFrame"><span class="muted">Klik Lihat Foto untuk memuat foto privat.</span></div>
+                  <div class="zfcPhotoActions" id="zfcPhotoActions">
+                    <button type="button" class="btn" data-flyer-photo="${esc(f.flyerId)}">📷 Lihat Foto</button>
+                  </div>
+                </div>
+                <div class="form section">
+                  <div class="field"><label>Status flyer</label>
+                    <select data-fstatus="${esc(f.flyerId)}">
+                      ${(ADMIN.statuses||[]).map(st=>`<option value="${esc(st)}" ${st===f.status?'selected':''}>${esc(st)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="field"><label>PIC</label><input data-fpic="${esc(f.flyerId)}" value="${esc(f.pic||'')}" placeholder="Email PIC"></div>
+                  <div class="field full"><label>Catatan / revisi</label><textarea data-fnote="${esc(f.flyerId)}" placeholder="Catatan revisi">${esc(f.note||'')}</textarea></div>
+                  <div class="field"><label>Link draft</label><input data-fdraft="${esc(f.flyerId)}" value="${esc(f.draft||'')}" placeholder="https://..."></div>
+                  <div class="field"><label>Link Instagram</label><input data-fpost="${esc(f.flyerId)}" value="${esc(f.post||'')}" placeholder="https://instagram.com/..."></div>
+                  <div class="field full"><button type="button" class="btn primary" data-save-flyer="${esc(f.flyerId)}">Simpan Status Flyer</button></div>
+                </div>
+              </div>`:''}
+          </div>
+        `).join(''):'<div class="zfcEmpty">Tidak ada pengajuan untuk filter ini.</div>'}
+      </div>
+    </div>`;
+  const search=$('zfcSearch');
+  if(search){
+    search.addEventListener('input',()=>{
+      flyerSearch=search.value;
+      // Preserve focus/caret while filtering by re-rendering only after debounce.
+      clearTimeout(window.zfcSearchTimer);
+      window.zfcSearchTimer=setTimeout(()=>{
+        const pos=search.selectionStart;
+        renderCompactAdminFlyers();
+        const next=$('zfcSearch');
+        if(next){next.focus();try{next.setSelectionRange(pos,pos)}catch(e){}}
+      },220);
+    });
+  }
+}
+
+/* =========================================================
+   FLYER ADMIN
+========================================================= */
+
+/* PHOTO PREVIEW: foto hanya diambil ketika detail dibuka dan admin mengklik tombol. */
+let zfcCurrentPhoto = null;
+async function loadFlyerPrivatePhoto(id) {
+  const frame = $('zfcPhotoFrame'), actions = $('zfcPhotoActions');
+  if (!frame || !actions) return;
+  frame.innerHTML = '<span class="muted">Memuat foto anggota…</span>';
+  actions.innerHTML = '';
+  try {
+    const data = await server('getFlyerRunnerPhotoAdmin', { flyerId:id });
+    if (flyerOpenId !== id || !$('zfcPhotoFrame')) return;
+    if (!data || !data.dataUrl || !/^data:image\/(jpeg|png|webp);base64,/.test(data.dataUrl)) throw new Error('Format foto tidak valid.');
+    zfcCurrentPhoto = { id, dataUrl:data.dataUrl, name:data.name||'Foto-Runner.jpg' };
+    $('zfcPhotoFrame').innerHTML = `<img src="${data.dataUrl}" alt="Foto anggota untuk pengajuan flyer">`;
+    $('zfcPhotoActions').innerHTML = `<button type="button" class="btn" data-flyer-zoom="${esc(id)}">⛶ Perbesar</button><button type="button" class="btn" data-flyer-download="${esc(id)}">↓ Download Foto</button>`;
+  } catch(err) {
+    if ($('zfcPhotoFrame')) $('zfcPhotoFrame').innerHTML = `<span class="muted">${esc(err.message||'Gagal memuat foto.')}</span>`;
+    if ($('zfcPhotoActions')) $('zfcPhotoActions').innerHTML = `<button type="button" class="btn" data-flyer-photo="${esc(id)}">Coba Lagi</button>`;
+  }
+}
+function zoomFlyerPhoto(id) {
+  if (!zfcCurrentPhoto || zfcCurrentPhoto.id !== id) return;
+  document.getElementById('zfcPhotoModal')?.remove();
+  const modal=document.createElement('div');
+  modal.id='zfcPhotoModal';modal.className='zfcPhotoModal';modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.setAttribute('aria-label','Perbesar foto anggota');
+  modal.innerHTML=`<button type="button" class="btn" data-close-flyer-photo>Tutup ✕</button><img src="${zfcCurrentPhoto.dataUrl}" alt="Foto anggota diperbesar">`;
+  modal.addEventListener('click',e=>{if(e.target===modal||e.target.closest('[data-close-flyer-photo]'))modal.remove()});
+  document.body.appendChild(modal);
+}
+function downloadFlyerPhoto(id) {
+  if (!zfcCurrentPhoto || zfcCurrentPhoto.id !== id) return;
+  const a=document.createElement('a');a.href=zfcCurrentPhoto.dataUrl;a.download=zfcCurrentPhoto.name;a.style.display='none';
+  document.body.appendChild(a);a.click();a.remove();
+}
+
+/* ZTR — MODAL KONFIRMASI STATUS FLYER (ADMIN) */
+function ztrShowFlyerStatusSuccess(statusText) {
+  const previous = document.getElementById('ztrFlyerSuccessOverlay');
+  if (previous) previous.remove();
+  const overlay = document.createElement('div');
+  overlay.id = 'ztrFlyerSuccessOverlay';
+  overlay.className = 'ztrFlyerSuccessOverlay';
+  const card = document.createElement('section');
+  card.className = 'ztrFlyerSuccessCard';
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-modal', 'true');
+  card.setAttribute('aria-labelledby', 'ztrFlyerSuccessTitle');
+  card.innerHTML = `
+    <button type="button" class="ztrFlyerSuccessClose" data-ztr-flyer-close aria-label="Tutup">×</button>
+    <div class="ztrFlyerSuccessCheck" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none"><circle class="ztrFlyerSuccessRing" cx="32" cy="32" r="26"/><path class="ztrFlyerSuccessTick" d="M19 33l9 9 18-20"/></svg></div>
+    <div class="ztrFlyerSuccessEyebrow">UPDATE SUCCESSFUL</div>
+    <h2 id="ztrFlyerSuccessTitle">Status Flyer Berhasil Disimpan!</h2>
+    <p>Perubahan status pengajuan runner telah tersimpan.</p>
+    <div class="ztrFlyerSuccessStatus"><span>Status terbaru</span><strong>${esc(statusText || 'Diperbarui')}</strong></div>
+    <button type="button" class="ztrFlyerSuccessDone" data-ztr-flyer-close>Oke, Selesai</button>`;
+  overlay.appendChild(card);
+  document.body.appendChild(overlay);
+  const previouslyFocused = document.activeElement;
+  let closing = false;
+  const close = () => {
+    if (closing) return;
+    closing = true;
+    document.removeEventListener('keydown', onKey);
+    overlay.classList.add('is-closing');
+    setTimeout(() => {
+      overlay.remove();
+      if (previouslyFocused && previouslyFocused.isConnected && previouslyFocused.focus) previouslyFocused.focus();
+    }, 180);
+  };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  overlay.addEventListener('click', e => {
+    if (e.target === overlay || e.target.closest('[data-ztr-flyer-close]')) close();
+  });
+  requestAnimationFrame(() => overlay.classList.add('is-visible'));
+  card.querySelector('.ztrFlyerSuccessDone').focus();
+}
+
+async function saveFlyer(id) {
+  try {
+    const status =
+      document.querySelector(
+        `[data-fstatus="${CSS.escape(id)}"]`
+      );
+
+    const pic =
+      document.querySelector(
+        `[data-fpic="${CSS.escape(id)}"]`
+      );
+
+    const note =
+      document.querySelector(
+        `[data-fnote="${CSS.escape(id)}"]`
+      );
+
+    const draft =
+      document.querySelector(
+        `[data-fdraft="${CSS.escape(id)}"]`
+      );
+
+    const post =
+      document.querySelector(
+        `[data-fpost="${CSS.escape(id)}"]`
+      );
+
+    await server(
+      'updateFlyer',
+      {
+        flyerId: id,
+        status: status?.value || '',
+        pic: pic?.value || '',
+        note: note?.value || '',
+        draft: draft?.value || '',
+        post: post?.value || ''
+      }
+    );
+
+    const savedStatus = status?.selectedOptions?.[0]?.textContent?.trim() || status?.value || 'Diperbarui';
+    flyerOpenId = '';
+    notice('');
+    ztrShowFlyerStatusSuccess(savedStatus);
+    try {
+      await refreshAdmin();
+      renderCompactAdminFlyers();
+    } catch (refreshError) {
+      console.warn('Status sudah disimpan, tetapi daftar belum berhasil diperbarui:', refreshError);
+    }
+
+  } catch (error) {
+
+    notice(
+      'Gagal menyimpan flyer: ' + error.message,
+      'error'
+    );
+
+  }
+}
+
+
+/* =========================================================
+   MASTER EVENT
+========================================================= */
+
+async function saveEventForm(event) {
+  event.preventDefault();
+
+  const form = event.currentTarget;
+
+  try {
+    validateEventDates(form);
+
+    const formData = new FormData(form);
+
+    const payload = {
+      id: formData.get('id') || '',
+      name: formData.get('name') || '',
+      date: $('eventDateValue')?.value || formData.get('date') || '',
+      location: formData.get('location') || '',
+      time: formData.get('time') || '',
+      registrationUrl: formData.get('registrationUrl') || '',
+      categories: formData.get('categories') || '',
+      open: $('eventOpenValue')?.value || formData.get('open') || '',
+      close: $('eventCloseValue')?.value || formData.get('close') || '',
+      banner: formData.get('banner') || '',
+      description: formData.get('description') || '',
+      enabled: form.elements.enabled.checked
+    };
+
+    const submitButton =
+      form.querySelector(
+        'button[type="submit"]'
+      );
+
+    if (submitButton) {
+      submitButton.disabled = true;
+      submitButton.textContent = 'Menyimpan…';
+    }
+
+    await server(
+      'saveEvent',
+      payload
+    );
+
+    await refreshAdmin();
+
+    notice(
+      payload.id
+        ? 'Event berhasil diperbarui.'
+        : 'Event baru berhasil dibuat.',
+      'success'
+    );
+
+  } catch (error) {
+
+    notice(
+      'Gagal menyimpan event: ' + error.message,
+      'error'
+    );
+
+  }
+}
+
+
+function editEvent(id) {
+  const event = ADMIN.events.find(
+    item => item.id === id
+  );
+
+  const form = $('eventForm');
+
+  if (!event || !form) return;
+
+  form.elements.id.value =
+    event.id || '';
+
+  form.elements.name.value =
+    event.name || '';
+
+  setDateDropdown('eventDate', event.date);
+
+  form.elements.location.value =
+    event.location || '';
+
+  form.elements.time.value = event.time || '';
+  form.elements.registrationUrl.value = event.registrationUrl || '';
+
+  form.elements.categories.value =
+    (event.categories || []).join(', ');
+
+  setDateDropdown('eventOpen', event.open);
+
+  setDateDropdown('eventClose', event.close);
+
+  form.elements.banner.value =
+    event.banner || '';
+
+  form.elements.description.value =
+    event.description || '';
+
+  form.elements.enabled.checked =
+    event.status !== 'Nonaktif';
+
+  form.scrollIntoView({
+    behavior: 'smooth',
+    block: 'start'
+  });
+
+  setTimeout(() => {
+    form.elements.name.focus();
+  }, 350);
+}
+
+
+function resetEventForm() {
+  const form = $('eventForm');
+
+  if (!form) return;
+
+  form.reset();
+
+  resetDateDropdown('eventDate');
+  resetDateDropdown('eventOpen');
+  resetDateDropdown('eventClose');
+
+  form.elements.id.value = '';
+  form.elements.time.value = '';
+  form.elements.registrationUrl.value = '';
+  form.elements.enabled.checked = true;
+  form.elements.categories.value =
+    '5K, 10K, 21K, 42K';
+
+  notice('');
+}
+
+
+
+/* =========================================================
+   MEDIA ADMIN
+========================================================= */
+function renderAdminMedia(){
+  const box=$('adminMediaContent');
+  if(!box)return;
+  const items=ADMIN.media||[];
+  const count=$('mediaCount'); if(count)count.textContent=`${items.length} media`;
+  box.innerHTML=items.length?items.map(m=>`
+    <article class="mediaAdminCard">
+      <div class="mediaAdminThumb"><img src="${esc(m.image)}" alt="${esc(m.title||'Media ZTR')}" loading="lazy"><span class="mediaAdminState ${m.active?'active':''}">${m.active?'AKTIF':'NONAKTIF'}</span></div>
+      <div class="mediaAdminBody">
+        <h3>${esc(m.title||'Tanpa judul')}</h3>
+        <p>${esc(m.caption||'Tidak ada caption.')}</p>
+        <div class="mediaAdminMeta"><span>Urutan ${Number(m.sortOrder||0)}</span><span>${esc(m.fileName||'')}</span></div>
+        <div class="mediaAdminActions">
+          <button type="button" class="btn" data-edit-media="${esc(m.id)}">Edit</button>
+          <button type="button" class="btn" data-toggle-media="${esc(m.id)}" data-media-active="${m.active?'1':'0'}">${m.active?'Nonaktifkan':'Aktifkan'}</button>
+          <button type="button" class="btn danger" data-delete-media="${esc(m.id)}">Hapus</button>
+        </div>
+      </div>
+    </article>`).join(''):'<div class="panel panelPad"><p class="muted">Belum ada foto carousel. Tambahkan foto pertama dari form di atas.</p></div>';
+  bindMediaForm();
+}
+function bindMediaForm(){
+  const form=$('mediaForm'); if(!form||form.dataset.bound==='1')return; form.dataset.bound='1';
+  form.addEventListener('submit',saveMediaForm);
+  $('mediaCancelButton')?.addEventListener('click',resetMediaForm);
+  $('mediaNewButton')?.addEventListener('click',()=>{resetMediaForm();$('mediaForm')?.scrollIntoView({behavior:'smooth',block:'start'})});
+  $('mediaFile')?.addEventListener('change',previewMediaFile);
+}
+function resetMediaForm(){
+  const form=$('mediaForm'); if(!form)return; form.reset();
+  $('mediaId').value=''; $('mediaSortOrder').value=String((ADMIN.media||[]).length+1); $('mediaActive').checked=true;
+  $('mediaFormHeading').textContent='Tambah Media'; $('mediaFileHelp').textContent='Pilih foto kegiatan komunitas.';
+  $('mediaPreview').innerHTML='<div class="mediaPreviewEmpty">Pilih foto untuk melihat preview.</div>';
+}
+function previewMediaFile(){
+  const file=this.files?.[0]; if(!file)return;
+  if(file.size>5*1024*1024){notice('Ukuran foto maksimal 10 MB.','error');this.value='';return}
+  const url=URL.createObjectURL(file);
+  $('mediaPreview').innerHTML=`<img src="${url}" alt=""><div class="mediaPreviewText"><b>${esc($('mediaTitle').value||file.name)}</b><span>${esc($('mediaCaption').value||'Preview carousel ZTR')}</span></div>`;
+}
+function fileToPayload(file){
+  return new Promise((resolve,reject)=>{if(!file)return resolve(null);const reader=new FileReader();reader.onload=()=>{const raw=String(reader.result||''),base64=raw.includes(',')?raw.split(',')[1]:raw;resolve({name:file.name,mimeType:file.type,base64})};reader.onerror=()=>reject(new Error('Gagal membaca file foto.'));reader.readAsDataURL(file)})
+}
+async function saveMediaForm(e){
+  e.preventDefault(); const btn=$('mediaSaveButton');
+  try{
+    const file=$('mediaFile').files?.[0]||null,id=$('mediaId').value||'';
+    if(!id&&!file)throw new Error('Pilih foto carousel terlebih dahulu.');
+    if(file&&file.size>10*1024*1024)throw new Error('Ukuran foto maksimal 10 MB.');
+    btn.disabled=true;btn.textContent='Mengunggah…';
+    await server('saveMedia',{id,title:$('mediaTitle').value||'',caption:$('mediaCaption').value||'',sortOrder:Number($('mediaSortOrder').value||0),active:$('mediaActive').checked,file:await fileToPayload(file)});
+    await refreshAdmin(); adminView('media'); resetMediaForm(); notice('Media carousel berhasil disimpan.','success');
+  }catch(err){notice('Gagal menyimpan media: '+err.message,'error')}
+  finally{if(btn){btn.disabled=false;btn.textContent='Simpan Media'}}
+}
+function editMedia(id){
+  const m=(ADMIN.media||[]).find(x=>x.id===id); if(!m)return;
+  $('mediaId').value=m.id;$('mediaTitle').value=m.title||'';$('mediaCaption').value=m.caption||'';$('mediaSortOrder').value=String(m.sortOrder||0);$('mediaActive').checked=!!m.active;$('mediaFile').value='';
+  $('mediaFormHeading').textContent='Edit Media';$('mediaFileHelp').textContent='Kosongkan file jika foto tidak ingin diganti.';
+  $('mediaPreview').innerHTML=`<img src="${esc(m.image)}" alt="${esc(m.title||'Media ZTR')}"><div class="mediaPreviewText"><b>${esc(m.title||'Media ZTR')}</b><span>${esc(m.caption||'')}</span></div>`;
+  $('mediaForm').scrollIntoView({behavior:'smooth',block:'start'});
+}
+async function toggleMedia(id,active){try{await server('setMediaActive',{id,active:!active});await refreshAdmin();adminView('media');notice(active?'Media dinonaktifkan.':'Media diaktifkan.','success')}catch(e){notice('Gagal mengubah media: '+e.message,'error')}}
+async function removeMedia(id){if(!confirm('Hapus media ini? File carousel juga akan dipindahkan ke Trash Google Drive.'))return;try{await server('deleteMedia',{id});await refreshAdmin();adminView('media');notice('Media berhasil dihapus.','success')}catch(e){notice('Gagal menghapus media: '+e.message,'error')}}
+
+
+
+/* =========================================================
+   RULES & CONTENT ADMIN
+========================================================= */
+let activeContentTab='rules';
+
+function renderAdminContent(){
+  const rulesBox=$('adminRulesContent'),annBox=$('adminAnnouncementsContent');
+  if(!rulesBox||!annBox)return;
+  const rules=ADMIN.rules||[],anns=ADMIN.announcements||[];
+  $('ruleCount').textContent=`${rules.length} panduan`;
+  $('announcementCount').textContent=`${anns.length} pengumuman`;
+
+  rulesBox.innerHTML=rules.length?rules.map(r=>`
+    <article class="contentAdminCard">
+      <div class="contentAdminCardTop"><div><h3>${esc(r.title)}</h3><span class="contentState ${r.active?'active':''}">${r.active?'AKTIF':'NONAKTIF'}</span></div><span class="badge">Urutan ${Number(r.sortOrder||0)}</span></div>
+      <p>${esc(r.body)}</p>
+      <div class="mediaAdminActions">
+        <button type="button" class="btn" data-edit-rule="${esc(r.id)}">Edit</button>
+        <button type="button" class="btn" data-toggle-rule="${esc(r.id)}" data-rule-active="${r.active?'1':'0'}">${r.active?'Nonaktifkan':'Aktifkan'}</button>
+        <button type="button" class="btn danger" data-delete-rule="${esc(r.id)}">Hapus</button>
+      </div>
+    </article>`).join(''):'<div class="panel panelPad"><p class="muted">Belum ada panduan.</p></div>';
+
+  annBox.innerHTML=anns.length?anns.map(a=>`
+    <article class="contentAdminCard">
+      <div class="contentAdminCardTop"><div><h3>${esc(a.title)}</h3><span class="contentState ${a.active?'active':''}">${a.active?'AKTIF':'NONAKTIF'}</span></div></div>
+      <p>${esc(a.body)}</p>
+      <div class="contentSchedule">${a.start?`Mulai ${esc(formatDateID(a.start))}`:'Mulai langsung'} · ${a.end?`Sampai ${esc(formatDateID(a.end))}`:'Tanpa batas akhir'}</div>
+      <div class="mediaAdminActions">
+        <button type="button" class="btn" data-edit-announcement="${esc(a.id)}">Edit</button>
+        <button type="button" class="btn" data-toggle-announcement="${esc(a.id)}" data-announcement-active="${a.active?'1':'0'}">${a.active?'Nonaktifkan':'Aktifkan'}</button>
+        <button type="button" class="btn danger" data-delete-announcement="${esc(a.id)}">Hapus</button>
+      </div>
+    </article>`).join(''):'<div class="panel panelPad"><p class="muted">Belum ada pengumuman.</p></div>';
+
+  setupContentForms();
+  showContentTab(activeContentTab);
+}
+
+function setupContentForms(){
+  const rf=$('ruleForm');
+  if(rf&&rf.dataset.bound!=='1'){rf.dataset.bound='1';rf.addEventListener('submit',saveRuleForm);$('ruleResetButton')?.addEventListener('click',resetRuleForm)}
+  const af=$('announcementForm');
+  if(af&&af.dataset.bound!=='1'){
+    af.dataset.bound='1';af.addEventListener('submit',saveAnnouncementForm);$('announcementResetButton')?.addEventListener('click',resetAnnouncementForm);
+    $('announcementStartDate').innerHTML=dateDropdownHtml('announcementStart','', '', false);
+    $('announcementEndDate').innerHTML=dateDropdownHtml('announcementEnd','', '', false);
+  }
+  document.querySelectorAll('[data-content-tab]').forEach(btn=>btn.onclick=()=>showContentTab(btn.dataset.contentTab));
+}
+function showContentTab(tab){
+  activeContentTab=tab==='announcements'?'announcements':'rules';
+  $('contentRulesPanel')?.classList.toggle('hidden',activeContentTab!=='rules');
+  $('contentAnnouncementsPanel')?.classList.toggle('hidden',activeContentTab!=='announcements');
+  document.querySelectorAll('[data-content-tab]').forEach(b=>b.classList.toggle('active',b.dataset.contentTab===activeContentTab));
+}
+function resetRuleForm(){const f=$('ruleForm');if(!f)return;f.reset();$('ruleId').value='';$('ruleSortOrder').value=String((ADMIN.rules||[]).length+1);$('ruleActive').checked=true;$('ruleFormHeading').textContent='Tambah Panduan'}
+async function saveRuleForm(e){e.preventDefault();const btn=$('ruleSaveButton');try{btn.disabled=true;btn.textContent='Menyimpan…';await server('saveRuleAdmin',{id:$('ruleId').value||'',title:$('ruleTitle').value,body:$('ruleBody').value,sortOrder:Number($('ruleSortOrder').value||0),active:$('ruleActive').checked});await refreshAdmin();adminView('content');activeContentTab='rules';renderAdminContent();resetRuleForm();notice('Panduan berhasil disimpan.','success')}catch(err){notice('Gagal menyimpan panduan: '+err.message,'error')}finally{if(btn){btn.disabled=false;btn.textContent='Simpan Panduan'}}}
+function editRule(id){const r=(ADMIN.rules||[]).find(x=>x.id===id);if(!r)return;showContentTab('rules');$('ruleId').value=r.id;$('ruleTitle').value=r.title;$('ruleBody').value=r.body;$('ruleSortOrder').value=String(r.sortOrder||0);$('ruleActive').checked=!!r.active;$('ruleFormHeading').textContent='Edit Panduan';$('ruleForm').scrollIntoView({behavior:'smooth',block:'start'})}
+async function toggleRule(id,active){try{await server('setRuleActiveAdmin',{id,active:!active});await refreshAdmin();adminView('content');activeContentTab='rules';renderAdminContent();notice(active?'Panduan dinonaktifkan.':'Panduan diaktifkan.','success')}catch(e){notice('Gagal mengubah panduan: '+e.message,'error')}}
+async function removeRule(id){if(!confirm('Hapus panduan ini?'))return;try{await server('deleteRuleAdmin',{id});await refreshAdmin();adminView('content');activeContentTab='rules';renderAdminContent();notice('Panduan dihapus.','success')}catch(e){notice('Gagal menghapus panduan: '+e.message,'error')}}
+
+function resetAnnouncementForm(){const f=$('announcementForm');if(!f)return;f.reset();$('announcementId').value='';$('announcementActive').checked=true;$('announcementFormHeading').textContent='Tambah Pengumuman';resetDateDropdown('announcementStart');resetDateDropdown('announcementEnd')}
+async function saveAnnouncementForm(e){e.preventDefault();const btn=$('announcementSaveButton');try{const start=syncDateDropdown('announcementStart',false),end=syncDateDropdown('announcementEnd',false);if(start&&end&&end<start)throw new Error('Tanggal selesai tidak boleh sebelum tanggal mulai.');btn.disabled=true;btn.textContent='Menyimpan…';await server('saveAnnouncementAdmin',{id:$('announcementId').value||'',title:$('announcementTitle').value,body:$('announcementBody').value,image:$('announcementImage').value,start,end,active:$('announcementActive').checked});await refreshAdmin();adminView('content');activeContentTab='announcements';renderAdminContent();resetAnnouncementForm();notice('Pengumuman berhasil disimpan.','success')}catch(err){notice('Gagal menyimpan pengumuman: '+err.message,'error')}finally{if(btn){btn.disabled=false;btn.textContent='Simpan Pengumuman'}}}
+function editAnnouncement(id){const a=(ADMIN.announcements||[]).find(x=>x.id===id);if(!a)return;showContentTab('announcements');$('announcementId').value=a.id;$('announcementTitle').value=a.title;$('announcementBody').value=a.body;$('announcementImage').value=a.image||'';$('announcementActive').checked=!!a.active;setDateDropdown('announcementStart',a.start||'');setDateDropdown('announcementEnd',a.end||'');$('announcementFormHeading').textContent='Edit Pengumuman';$('announcementForm').scrollIntoView({behavior:'smooth',block:'start'})}
+async function toggleAnnouncement(id,active){try{await server('setAnnouncementActiveAdmin',{id,active:!active});await refreshAdmin();adminView('content');activeContentTab='announcements';renderAdminContent();notice(active?'Pengumuman dinonaktifkan.':'Pengumuman diaktifkan.','success')}catch(e){notice('Gagal mengubah pengumuman: '+e.message,'error')}}
+async function removeAnnouncement(id){if(!confirm('Hapus pengumuman ini?'))return;try{await server('deleteAnnouncementAdmin',{id});await refreshAdmin();adminView('content');activeContentTab='announcements';renderAdminContent();notice('Pengumuman dihapus.','success')}catch(e){notice('Gagal menghapus pengumuman: '+e.message,'error')}}
+
+
+
+/* =========================================================
+   CONTACT & SUPPORT V1
+========================================================= */
+function renderMemberSupport(){
+  const section=$('memberSupportSection'),box=$('memberSupportContent');
+  if(!section||!box)return;
+  const s=PUBLIC.support;
+  if(!s||!s.enabled){section.classList.add('hidden');return}
+  section.classList.remove('hidden');
+  const contacts=[
+    s.adminUrl?`<a class="supportContactCard" href="${esc(s.adminUrl)}" target="_blank" rel="noopener"><span class="supportWaIcon">WA</span><span><b>${esc(s.adminName||'Admin ZTR')}</b><small>Hubungi via WhatsApp</small></span><span class="supportArrow">›</span></a>`:'',
+    s.developerUrl?`<a class="supportContactCard" href="${esc(s.developerUrl)}" target="_blank" rel="noopener"><span class="supportWaIcon">WA</span><span><b>${esc(s.developerName||'Developer ZTR Race Hub')}</b><small>Masalah teknis / aplikasi</small></span><span class="supportArrow">›</span></a>`:''
+  ].join('');
+  const qris=s.qrisEnabled&&s.qrisImage?`<article class="supportDonateCard"><div class="supportDonateIcon">♡</div><div class="supportDonateText"><span class="sectionEyebrow">DUKUNGAN SUKARELA</span><h3>${esc(s.qrisName||'Dukung Pengembangan ZTR')}</h3><p>${esc(s.qrisNote||'')}</p></div><button type="button" class="btn primary supportDonateButton" data-open-qris>Donasi Sekarang <span>›</span></button></article><div id="supportQrisModal" class="supportQrisModal hidden" role="dialog" aria-modal="true" aria-label="QRIS dukungan ZTR"><div class="supportQrisModalBackdrop" data-close-qris></div><div class="supportQrisModalCard"><button type="button" class="supportQrisClose" data-close-qris aria-label="Tutup">×</button><span class="sectionEyebrow">DUKUNGAN SUKARELA</span><h3>${esc(s.qrisName||'Dukung Pengembangan ZTR')}</h3><p>${esc(s.qrisNote||'')}</p><div class="supportQrisModalImage"><img src="${esc(s.qrisImage)}" alt="QRIS dukungan ZTR"></div><small>Scan QRIS menggunakan aplikasi pembayaran Anda. Partisipasi bersifat sukarela.</small></div></div>`:'';
+  box.innerHTML=`<div class="supportContactGrid">${contacts||'<div class="panel panelPad"><p class="muted">Kontak belum tersedia.</p></div>'}</div>${qris}`;
+}
+
+function openSupportQris(){
+  const modal=$('supportQrisModal');
+  if(!modal)return;
+  modal.classList.remove('hidden');
+  document.body.classList.add('qrisModalOpen');
+}
+function closeSupportQris(){
+  const modal=$('supportQrisModal');
+  if(!modal)return;
+  modal.classList.add('hidden');
+  document.body.classList.remove('qrisModalOpen');
+}
+
+function renderAdminSupport(){
+  const s=ADMIN.support,form=$('supportForm'); if(!form||!s)return;
+  $('supportEnabled').checked=!!s.enabled;$('supportAdminName').value=s.adminName||'';$('supportAdminWa').value=s.adminWa||'';$('supportDeveloperName').value=s.developerName||'';$('supportDeveloperWa').value=s.developerWa||'';$('supportMessage').value=s.message||'';$('supportQrisEnabled').checked=!!s.qrisEnabled;$('supportQrisName').value=s.qrisName||'';$('supportQrisNote').value=s.qrisNote||'';
+  renderSupportAdminPreview();
+  if(form.dataset.bound!=='1'){form.dataset.bound='1';form.addEventListener('submit',saveSupportForm);$('supportQrisFile')?.addEventListener('change',renderSupportAdminPreview);$('supportUploadQris')?.addEventListener('click',uploadSupportQris);$('supportRemoveQris')?.addEventListener('click',removeSupportQris)}
+}
+function renderSupportAdminPreview(){
+  const box=$('supportAdminPreview');if(!box)return;const s=ADMIN.support||{},file=$('supportQrisFile')?.files?.[0];
+  const render=(img)=>{box.innerHTML=`<div class="supportPreviewContacts"><div class="supportContactCard"><span class="supportWaIcon">WA</span><span><b>${esc($('supportAdminName')?.value||s.adminName||'Admin ZTR')}</b><small>Hubungi via WhatsApp</small></span></div><div class="supportContactCard"><span class="supportWaIcon">WA</span><span><b>${esc($('supportDeveloperName')?.value||s.developerName||'Developer')}</b><small>Masalah teknis / aplikasi</small></span></div></div>${img?`<div class="supportPreviewQris"><img src="${img}" alt=""><b>${esc($('supportQrisName')?.value||s.qrisName||'Dukungan Pengembangan ZTR')}</b></div>`:'<p class="muted">QRIS belum di-upload.</p>'}`};
+  if(file){const u=URL.createObjectURL(file);render(u)}else render(s.qrisImage||'');
+}
+async function saveSupportForm(e){
+  e.preventDefault();const btn=$('supportSaveButton');
+  try{
+    btn.disabled=true;btn.textContent='Menyimpan…';
+    await server('saveSupportAdmin',{enabled:$('supportEnabled').checked,adminName:$('supportAdminName').value,adminWa:$('supportAdminWa').value,developerName:$('supportDeveloperName').value,developerWa:$('supportDeveloperWa').value,message:$('supportMessage').value,qrisEnabled:$('supportQrisEnabled').checked,qrisName:$('supportQrisName').value,qrisNote:$('supportQrisNote').value});
+    await refreshAdmin();adminView('settings');renderAdminSupport();notice('Kontak & pengaturan berhasil disimpan.','success')
+  }catch(err){notice('Gagal menyimpan kontak: '+err.message,'error')}
+  finally{if(btn){btn.disabled=false;btn.textContent='Simpan Kontak & Pengaturan'}}
+}
+
+async function uploadSupportQris(){
+  const btn=$('supportUploadQris'),status=$('supportQrisStatus'),file=$('supportQrisFile')?.files?.[0];
+  try{
+    if(!file)throw new Error('Pilih gambar QRIS terlebih dahulu.');
+    if(file.size>10*1024*1024)throw new Error('Ukuran QRIS maksimal 10 MB.');
+    btn.disabled=true;btn.textContent='Mengupload QRIS…';
+    if(status)status.textContent='Mengupload QRIS ke Google Drive. Mohon tunggu…';
+    const payload=await fileToPayload(file);
+    await server('uploadQrisAdmin',{qrisFile:payload});
+    if(status)status.textContent='QRIS berhasil di-upload.';
+    $('supportQrisFile').value='';
+    await refreshAdmin();adminView('settings');renderAdminSupport();
+    notice('QRIS berhasil di-upload. Aktifkan "Tampilkan QRIS" lalu simpan pengaturan jika belum aktif.','success');
+  }catch(err){
+    if(status)status.textContent='Upload QRIS gagal: '+err.message;
+    notice('Gagal upload QRIS: '+err.message,'error')
+  }finally{if(btn){btn.disabled=false;btn.textContent='Upload / Ganti QRIS'}}
+}
+
+async function removeSupportQris(){if(!confirm('Hapus QRIS dari Contact & Support?'))return;try{await server('removeQrisAdmin');await refreshAdmin();adminView('settings');renderAdminSupport();notice('QRIS berhasil dihapus.','success')}catch(e){notice('Gagal menghapus QRIS: '+e.message,'error')}}
+
+
+/* =========================================================
+   FINISHER V2.1 + V2.2 STYLES — SAFE INJECTION
+   Jangan menaruh tag <style> mentah di dalam <script>.
+========================================================= */
+(function injectFinisherStyles(){
+  if(document.getElementById('ztrFinisherRuntimeStyles')) return;
+  const style=document.createElement('style');
+  style.id='ztrFinisherRuntimeStyles';
+  style.textContent=`/* FINISHER V2.1 — SUCCESS FEEDBACK */
+#finisherSubmitPanel.finisherPanelClosing{
+  animation:ztrFinisherPanelOut .34s ease forwards;
+  pointer-events:none;
+}
+.finisherSuccessCard{
+  margin:14px 0 18px;
+  padding:24px 20px;
+  border:1px solid rgba(166,255,0,.42);
+  border-radius:16px;
+  background:#08130c;
+  text-align:center;
+  animation:ztrFinisherSuccessIn .42s cubic-bezier(.2,.85,.3,1.2) both;
+}
+.finisherSuccessIcon{
+  width:52px;
+  height:52px;
+  margin:0 auto 12px;
+  display:grid;
+  place-items:center;
+  border-radius:50%;
+  background:#a6ff00;
+  color:#071008;
+  box-shadow:0 0 0 7px rgba(166,255,0,.08);
+  animation:ztrFinisherCheckPop .48s cubic-bezier(.2,.9,.25,1.35) both;
+}
+.finisherSuccessIcon svg{
+  width:27px;
+  height:27px;
+  fill:none;
+  stroke:currentColor;
+  stroke-width:3;
+  stroke-linecap:round;
+  stroke-linejoin:round;
+}
+.finisherSuccessCard h3{
+  margin:0 0 7px;
+  color:#fff;
+  font-size:18px;
+}
+.finisherSuccessCard p{
+  margin:0 auto;
+  max-width:520px;
+  color:#b8c6bc;
+  font-size:12px;
+  line-height:1.6;
+}
+.finisherSuccessStatus{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  margin-top:12px;
+  padding:6px 10px;
+  border:1px solid #294532;
+  border-radius:999px;
+  color:#a6ff00;
+  background:#0b1710;
+  font-size:9px;
+  font-weight:800;
+  letter-spacing:.08em;
+}
+.finisherSuccessStatus::before{
+  content:"";
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:#a6ff00;
+}
+@keyframes ztrFinisherPanelOut{
+  from{opacity:1;transform:translateY(0)}
+  to{opacity:0;transform:translateY(-12px)}
+}
+@keyframes ztrFinisherSuccessIn{
+  from{opacity:0;transform:translateY(12px) scale(.97)}
+  to{opacity:1;transform:translateY(0) scale(1)}
+}
+@keyframes ztrFinisherCheckPop{
+  0%{opacity:0;transform:scale(.45)}
+  70%{opacity:1;transform:scale(1.12)}
+  100%{opacity:1;transform:scale(1)}
+}
+@media(max-width:720px){
+  .finisherSuccessCard{padding:22px 16px;border-radius:14px}
+  .finisherSuccessCard h3{font-size:17px}
+}
+@media(prefers-reduced-motion:reduce){
+  #finisherSubmitPanel.finisherPanelClosing,
+  .finisherSuccessCard,
+  .finisherSuccessIcon{animation:none!important}
+}
+
+/* FINISHER V2.2 — spacing, date picker, edit */
+#openFinisherSubmit{
+  margin-bottom:18px!important;
+}
+#finisherGallery{
+  margin-top:4px;
+}
+.finisherDateSelects{
+  display:grid;
+  grid-template-columns:.75fr 1.35fr 1fr;
+  gap:8px;
+}
+.finisherDateSelects select{
+  width:100%;
+}
+.finisherEditNotice{
+  display:none;
+  margin:0 0 12px;
+  padding:10px 12px;
+  border:1px solid rgba(166,255,0,.35);
+  border-radius:10px;
+  background:#0a1710;
+  color:#dce8df;
+  font-size:11px;
+  line-height:1.5;
+}
+.finisherEditNotice.show{display:block}
+.finisherSuccessActions{
+  display:flex;
+  justify-content:center;
+  gap:8px;
+  flex-wrap:wrap;
+  margin-top:14px;
+}
+.finisherSuccessEdit{
+  min-height:38px;
+  padding:0 14px;
+  border:1px solid #36583f;
+  border-radius:9px;
+  background:#0b1710;
+  color:#eef8f0;
+  font:inherit;
+  font-size:11px;
+  font-weight:800;
+  cursor:pointer;
+}
+.finisherSuccessEdit:hover{
+  border-color:#a6ff00;
+  color:#a6ff00;
+}
+@media(max-width:720px){
+  #openFinisherSubmit{margin-bottom:16px!important}
+  .finisherDateSelects{grid-template-columns:1fr}
+  .finisherSuccessActions{flex-direction:column}
+  .finisherSuccessEdit{width:100%}
+}
+
+/* FINISHER ADMIN EDITOR */
+.ztrFinisherAdminModal{
+  position:fixed;inset:0;z-index:9999;padding:18px;
+  display:grid;place-items:center;background:rgba(0,0,0,.78);
+  backdrop-filter:blur(5px);
+}
+.ztrFinisherAdminDialog{
+  width:min(760px,100%);max-height:92vh;overflow:auto;
+  border:1px solid #294532;border-radius:16px;background:#071008;
+  padding:20px;box-shadow:0 24px 80px rgba(0,0,0,.45);
+}
+.ztrFinisherAdminHead{
+  display:flex;justify-content:space-between;gap:16px;align-items:flex-start;
+  margin-bottom:18px;
+}
+.ztrFinisherAdminHead h2{margin:4px 0 6px;color:#fff}
+.ztrFinisherAdminHead p{margin:0;color:#9eb0a3;font-size:11px;line-height:1.5}
+.ztrFinisherEditGrid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.ztrFinisherEditWide{grid-column:1/-1}
+.ztrFinisherEditActions{justify-content:flex-end;margin-top:16px}
+@media(max-width:720px){
+  .ztrFinisherAdminModal{padding:8px;align-items:end}
+  .ztrFinisherAdminDialog{padding:15px;border-radius:15px 15px 0 0;max-height:94vh}
+  .ztrFinisherEditGrid{grid-template-columns:1fr}
+  .ztrFinisherEditWide{grid-column:auto}
+}
+`;
+  document.head.appendChild(style);
+})();
+
+/* =========================================================
+   AFTER RACE / FINISHER PHOTO V2
+   - Tanpa tombol verifikasi email
+   - Race selesai dari database tampil otomatis
+   - Mendukung "Race Lainnya"
+========================================================= */
+
+let ztrFinisherGalleryBound=false;
+function renderFinisherGallery(){
+  const box=$('finisherGallery');
+  if(!box)return;
+  const items=Array.isArray(PUBLIC.finishers)?PUBLIC.finishers:[];
+  const search=$('finisherGallerySearch'),category=$('finisherGalleryCategory'),sort=$('finisherGallerySort');
+  if(category){
+    const selected=category.value;
+    const values=[...new Set(items.map(x=>String(x.category||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'id'));
+    category.innerHTML='<option value="">Semua kategori</option>'+values.map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join('');
+    if(values.includes(selected))category.value=selected;
+  }
+  const q=String(search?.value||'').trim().toLocaleLowerCase('id');
+  const cat=String(category?.value||'');
+  const ordering=String(sort?.value||'new');
+  const filtered=items.filter(x=>(!cat||String(x.category||'')===cat)&&(!q||[x.name,x.eventName,x.category,x.caption].some(v=>String(v||'').toLocaleLowerCase('id').includes(q))));
+  if(ordering==='az')filtered.sort((a,b)=>String(a.name||'').localeCompare(String(b.name||''),'id'));
+  if(ordering==='old')filtered.reverse();
+  const count=$('finisherGalleryCount');
+  if(count)count.textContent=filtered.length+' dari '+items.length+' cerita finish';
+  box.innerHTML=filtered.length?filtered.map(x=>{
+    const originalIndex=items.indexOf(x);
+    return `<article class="finisherCard ztrFinisherCardV7">
+      <button type="button" class="ztrFinisherCardOpen" data-finisher-index="${originalIndex}" aria-label="Lihat detail finisher ${esc(x.name||'')}">
+        <div class="finisherPhoto"><img src="${esc(x.photo||'')}" alt="Foto finisher ${esc(x.name||'')}" loading="lazy"><span class="ztrFinisherPhotoOverlay">Lihat cerita <span aria-hidden="true">↗</span></span></div>
+        <div class="finisherBody">
+          <span class="ztrFinisherRace">${esc(x.eventName||'Race Lainnya')}</span>
+          <h3>${esc(x.name||'Runner ZTR')}</h3>
+          <div class="ztrFinisherInfo"><span>${esc(x.category||'Finisher')}</span>${x.raceDate?`<span>${esc(formatDateID(x.raceDate))}</span>`:''}</div>
+          ${x.caption?`<p>${esc(x.caption)}</p>`:''}
+          <span class="ztrFinisherCardBottom">Lihat detail <span aria-hidden="true"></span></span>
+        </div>
+      </button>
+    </article>`;
+  }).join(''):'<div class="ztrFinisherEmpty"><span aria-hidden="true">◈</span><strong>Belum ada cerita yang cocok</strong><p>Coba kata kunci atau kategori lainnya.</p></div>';
+  if(!ztrFinisherGalleryBound){
+    ztrFinisherGalleryBound=true;
+    [search,category,sort].forEach(el=>el&&el.addEventListener(el===search?'input':'change',renderFinisherGallery));
+    box.addEventListener('click',event=>{
+      const btn=event.target.closest('[data-finisher-index]');
+      if(!btn)return;
+      const x=(PUBLIC.finishers||[])[Number(btn.dataset.finisherIndex)];
+      if(!x)return;
+      const modal=$('finisherGalleryModal'),body=$('finisherGalleryModalBody');
+      if(!modal||!body)return;
+      body.innerHTML=`<div class="ztrFinisherModalLayout">
+        <div class="ztrFinisherModalImage"><img src="${esc(x.photo||'')}" alt="Foto finisher ${esc(x.name||'')}"></div>
+        <div class="ztrFinisherModalDetails"><span class="sectionEyebrow">FINISHER STORY</span><h2>${esc(x.name||'Runner ZTR')}</h2><div class="ztrFinisherModalEvent">${esc(x.eventName||'Race Lainnya')}</div>
+          <div class="ztrFinisherModalFacts"><div><small>Kategori</small><strong>${esc(x.category||'Finisher')}</strong></div><div><small>Tanggal race</small><strong>${x.raceDate?esc(formatDateID(x.raceDate)):'—'}</strong></div></div>
+          ${x.caption?`<p class="ztrFinisherModalCaption">${esc(x.caption)}</p>`:''}
+          ${x.instagram?`<div class="ztrFinisherModalInstagram">Instagram · @${esc(String(x.instagram).replace(/^@/,''))}</div>`:''}
+          <div class="ztrFinisherModalFooter">NO PACE. NO PRESSURE. JUST START.</div>
+        </div></div>`;
+      modal.classList.remove('hidden');
+      document.body.classList.add('ztrFinisherModalOpen');
+      modal.querySelector('.ztrFinisherModalClose')?.focus();
+    });
+    const modal=$('finisherGalleryModal');
+    if(modal){
+      modal.addEventListener('click',e=>{
+        if(!e.target.closest('[data-close-finisher]'))return;
+        modal.classList.add('hidden');document.body.classList.remove('ztrFinisherModalOpen');
+      });
+      document.addEventListener('keydown',e=>{
+        if(e.key==='Escape'&&!modal.classList.contains('hidden')){
+          modal.classList.add('hidden');document.body.classList.remove('ztrFinisherModalOpen');
+        }
+      });
+    }
+  }
+  bindFinisherForm();
+}
+
+function getFinishedPublicEvents(){
+  const today = new Date();
+  today.setHours(0,0,0,0);
+
+  return (PUBLIC.events||[])
+    .filter(event=>{
+      const raw=normalizeDateInput(event.date);
+      if(!raw)return false;
+      const [y,m,d]=raw.split('-').map(Number);
+      const raceDate=new Date(y,m-1,d);
+      raceDate.setHours(0,0,0,0);
+      return raceDate < today;
+    })
+    .sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+}
+
+let FINISHER_EDIT_ID='';
+
+function finisherDaysInMonth_(year,month){
+  return new Date(Number(year),Number(month),0).getDate();
+}
+
+function finisherDateParts_(iso){
+  const value=String(iso||'').trim();
+  const m=value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m?{year:m[1],month:m[2],day:m[3]}:{year:'',month:'',day:''};
+}
+
+function finisherDateDropdownHtml_(iso){
+  const p=finisherDateParts_(iso);
+  const now=new Date();
+  const currentYear=now.getFullYear();
+  const months=[
+    ['01','Januari'],['02','Februari'],['03','Maret'],['04','April'],
+    ['05','Mei'],['06','Juni'],['07','Juli'],['08','Agustus'],
+    ['09','September'],['10','Oktober'],['11','November'],['12','Desember']
+  ];
+
+  const years=[];
+  for(let y=currentYear;y>=currentYear-30;y--)years.push(String(y));
+
+  return `
+    <div class="finisherDateSelects">
+      <select id="finisherRaceDay" aria-label="Hari">
+        <option value="">Hari</option>
+        ${Array.from({length:31},(_,i)=>{
+          const v=String(i+1).padStart(2,'0');
+          return `<option value="${v}" ${p.day===v?'selected':''}>${i+1}</option>`;
+        }).join('')}
+      </select>
+      <select id="finisherRaceMonth" aria-label="Bulan">
+        <option value="">Bulan</option>
+        ${months.map(([v,n])=>`<option value="${v}" ${p.month===v?'selected':''}>${n}</option>`).join('')}
+      </select>
+      <select id="finisherRaceYear" aria-label="Tahun">
+        <option value="">Tahun</option>
+        ${years.map(v=>`<option value="${v}" ${p.year===v?'selected':''}>${v}</option>`).join('')}
+      </select>
+    </div>
+    <input id="finisherExternalDate" type="hidden" value="${esc(iso||'')}">
+  `;
+}
+
+function syncFinisherRaceDate_(){
+  const d=$('finisherRaceDay')?.value||'';
+  const m=$('finisherRaceMonth')?.value||'';
+  const y=$('finisherRaceYear')?.value||'';
+  const hidden=$('finisherExternalDate');
+  if(!hidden)return '';
+
+  if(!d||!m||!y){
+    hidden.value='';
+    return '';
+  }
+
+  const max=finisherDaysInMonth_(y,m);
+  if(Number(d)>max){
+    hidden.value='';
+    return '';
+  }
+
+  const iso=`${y}-${m}-${d}`;
+  hidden.value=iso;
+  return iso;
+}
+
+function setFinisherRaceDate_(iso){
+  const p=finisherDateParts_(iso);
+  if($('finisherRaceDay'))$('finisherRaceDay').value=p.day;
+  if($('finisherRaceMonth'))$('finisherRaceMonth').value=p.month;
+  if($('finisherRaceYear'))$('finisherRaceYear').value=p.year;
+  syncFinisherRaceDate_();
+}
+
+function removeFinisherTimeField_(){
+  const el=$('finisherTime');
+  if(!el)return;
+  const field=el.closest('.field')||el.parentElement;
+  if(field)field.remove();
+}
+
+function ensureFinisherEditNotice_(){
+  const form=$('finisherForm');
+  if(!form || $('finisherEditNotice'))return;
+  const n=document.createElement('div');
+  n.id='finisherEditNotice';
+  n.className='finisherEditNotice';
+  form.insertAdjacentElement('afterbegin',n);
+}
+
+function setFinisherEditMode_(id){
+  FINISHER_EDIT_ID=String(id||'');
+  ensureFinisherEditNotice_();
+  const note=$('finisherEditNotice');
+  const btn=$('finisherSubmitButton');
+
+  if(FINISHER_EDIT_ID){
+    if(note){
+      note.classList.add('show');
+      note.innerHTML='<b>Mode Edit Pengajuan</b><br>Perbaiki data yang salah lalu simpan kembali. Status tetap menunggu persetujuan admin.';
+    }
+    if(btn)btn.textContent='Simpan Perubahan';
+  }else{
+    if(note){
+      note.classList.remove('show');
+      note.textContent='';
+    }
+    if(btn)btn.textContent='Kirim Foto';
+  }
+}
+
+async function editLastFinisherSubmission_(){
+  let saved=null;
+  try{
+    saved=JSON.parse(sessionStorage.getItem('ztrLastFinisherSubmission')||'null');
+  }catch(e){}
+
+  if(!saved?.id || !saved?.email){
+    notice('Data pengajuan terakhir tidak ditemukan di browser ini.','error');
+    return;
+  }
+
+  try{
+    const data=await server('getFinisherSubmissionForEdit',saved.id,saved.email);
+
+    document.querySelectorAll('.finisherSuccessCard').forEach(el=>el.remove());
+
+    const panel=$('finisherSubmitPanel');
+    panel?.classList.remove('hidden','finisherPanelClosing');
+
+    setFinisherEditMode_(data.id);
+
+    if($('finisherEmail')){
+      $('finisherEmail').value=data.email||'';
+      $('finisherEmail').readOnly=true;
+    }
+
+    prepareFinisherEventSelect();
+
+    if($('finisherEvent'))$('finisherEvent').value=data.eventId||'';
+    toggleExternalRaceFields();
+
+    if(data.eventId==='__OTHER__'){
+      if($('finisherExternalName'))$('finisherExternalName').value=data.externalEventName||'';
+      setFinisherRaceDate_(data.externalRaceDate||'');
+    }
+
+    if($('finisherCategory'))$('finisherCategory').value=data.category||'';
+    if($('finisherCaption'))$('finisherCaption').value=data.caption||'';
+    if($('finisherConsent'))$('finisherConsent').checked=!!data.consentPublic;
+
+    panel?.scrollIntoView({behavior:'smooth',block:'start'});
+  }catch(e){
+    notice('Tidak dapat mengedit pengajuan: '+e.message,'error');
+  }
+}
+
+function prepareFinisherEventSelect(){
+  const sel=$('finisherEvent');
+  if(!sel)return;
+
+  const previous=sel.value;
+  const events=getFinishedPublicEvents();
+
+  sel.innerHTML=`
+    <option value="">Pilih race...</option>
+    ${events.map(e=>`
+      <option value="${esc(e.id)}">
+        ${esc(e.name)} — ${esc(formatDateID(e.date))}
+      </option>
+    `).join('')}
+    <option value="__OTHER__">＋ Race Lainnya / Tidak Ada di Database</option>
+  `;
+
+  if([...sel.options].some(o=>o.value===previous))sel.value=previous;
+
+  ensureExternalRaceFields();
+  toggleExternalRaceFields();
+}
+
+function ensureExternalRaceFields(){
+  const sel=$('finisherEvent');
+  if(!sel || $('finisherExternalFields'))return;
+
+  const field=sel.closest('.field') || sel.parentElement;
+  if(!field || !field.parentElement)return;
+
+  const wrap=document.createElement('div');
+  wrap.id='finisherExternalFields';
+  wrap.className='field full hidden';
+  wrap.innerHTML=`
+    <div class="form" style="margin-top:0">
+      <div class="field">
+        <label for="finisherExternalName">Nama Race *</label>
+        <input
+          id="finisherExternalName"
+          type="text"
+          maxlength="150"
+          placeholder="Contoh: Cirebon Fun Run 2026"
+        >
+      </div>
+
+      <div class="field">
+        <label>Tanggal Race *</label>
+        ${finisherDateDropdownHtml_('')}
+      </div>
+    </div>
+    <small class="muted">
+      Gunakan bagian ini jika race yang kamu selesaikan belum terdaftar di database ZTR.
+    </small>
+  `;
+
+  field.insertAdjacentElement('afterend',wrap);
+
+  ['finisherRaceDay','finisherRaceMonth','finisherRaceYear'].forEach(id=>{
+    $(id)?.addEventListener('change',syncFinisherRaceDate_);
+  });
+}
+
+function toggleExternalRaceFields(){
+  const isOther=$('finisherEvent')?.value==='__OTHER__';
+  const wrap=$('finisherExternalFields');
+  if(!wrap)return;
+
+  wrap.classList.toggle('hidden',!isOther);
+
+  const name=$('finisherExternalName');
+  const date=$('finisherExternalDate');
+
+  if(name)name.required=isOther;
+  if(date)date.required=isOther;
+}
+
+function bindFinisherForm(){
+  const form=$('finisherForm');
+  if(!form)return;
+
+  removeFinisherTimeField_();
+  ensureFinisherEditNotice_();
+
+  // Tombol verifikasi email V1 tidak dipakai lagi.
+  const verify=$('finisherVerify');
+  if(verify)verify.remove();
+
+  // Ubah petunjuk lama bila masih ada pada HTML.
+  const email=$('finisherEmail');
+  if(email){
+    email.required=true;
+    email.placeholder='email@contoh.com';
+  }
+
+  prepareFinisherEventSelect();
+
+  if(form.dataset.bound==='1')return;
+  form.dataset.bound='1';
+
+  $('openFinisherSubmit')?.addEventListener('click',()=>{
+    document.querySelectorAll('.finisherSuccessCard').forEach(el=>el.remove());
+    const panel=$('finisherSubmitPanel');
+    if(!panel)return;
+    panel.classList.remove('finisherPanelClosing');
+    panel.classList.toggle('hidden');
+    if(!panel.classList.contains('hidden')){
+      panel.scrollIntoView({behavior:'smooth',block:'start'});
+    }
+  });
+
+  $('finisherEvent')?.addEventListener('change',toggleExternalRaceFields);
+  form.addEventListener('submit',submitFinisherForm);
+}
+
+function showFinisherUploadSuccess(){
+  const panel=$('finisherSubmitPanel');
+  if(!panel)return;
+
+  // Hapus success card lama jika anggota upload lagi.
+  document.querySelectorAll('.finisherSuccessCard').forEach(el=>el.remove());
+
+  panel.classList.add('finisherPanelClosing');
+
+  window.setTimeout(()=>{
+    panel.classList.remove('finisherPanelClosing');
+    panel.classList.add('hidden');
+
+    const success=document.createElement('div');
+    success.className='finisherSuccessCard';
+    success.setAttribute('role','status');
+    success.setAttribute('aria-live','polite');
+    success.innerHTML=`
+      <div class="finisherSuccessIcon" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="m5 12.5 4.2 4.2L19 7"/></svg>
+      </div>
+      <h3>Foto Berhasil Dikirim!</h3>
+      <p>Foto finisher kamu sudah kami terima dan sedang menunggu persetujuan admin sebelum ditampilkan di Finisher Gallery ZTR.</p>
+      <span class="finisherSuccessStatus">MENUNGGU PERSETUJUAN ADMIN</span>
+    `;
+
+    panel.insertAdjacentElement('beforebegin',success);
+    success.scrollIntoView({behavior:'smooth',block:'center'});
+  },340);
+}
+
+async function submitFinisherForm(e){
+  e.preventDefault();
+
+  const btn=$('finisherSubmitButton');
+
+  try{
+    const email=String($('finisherEmail')?.value||'').trim();
+    const eventId=String($('finisherEvent')?.value||'').trim();
+    const file=$('finisherPhoto')?.files?.[0];
+
+    if(!email)throw new Error('Masukkan email anggota.');
+    if(!eventId)throw new Error('Pilih race atau pilih Race Lainnya.');
+    if(!file)throw new Error('Pilih foto finisher.');
+
+    const allowed=['image/jpeg','image/png','image/webp'];
+    if(file){
+      if(!allowed.includes(String(file.type||'').toLowerCase())){
+        throw new Error('Foto harus JPG, PNG, atau WebP.');
+      }
+
+      if(file.size>10*1024*1024){
+        throw new Error('Ukuran foto maksimal 10 MB.');
+      }
+    }
+
+    let externalEventName='';
+    let externalRaceDate='';
+
+    if(eventId==='__OTHER__'){
+      externalEventName=String($('finisherExternalName')?.value||'').trim();
+      externalRaceDate=String($('finisherExternalDate')?.value||'').trim();
+
+      if(!externalEventName)throw new Error('Nama race wajib diisi.');
+      if(!externalRaceDate)throw new Error('Tanggal race wajib diisi.');
+
+      const raceDate=new Date(externalRaceDate+'T00:00:00');
+      const today=new Date();
+      today.setHours(0,0,0,0);
+
+      if(Number.isNaN(raceDate.getTime()))throw new Error('Tanggal race tidak valid.');
+      if(raceDate>=today)throw new Error('Foto finisher hanya untuk race yang sudah selesai.');
+    }
+
+    if(!$('finisherConsent')?.checked){
+      throw new Error('Persetujuan publikasi Gallery diperlukan.');
+    }
+
+    if(btn){
+      btn.disabled=true;
+      btn.textContent='Mengirim…';
+    }
+
+    const payload={
+      email,
+      eventId,
+      externalEventName,
+      externalRaceDate,
+      category:$('finisherCategory')?.value||'',
+      caption:$('finisherCaption')?.value||'',
+      consentPublic:$('finisherConsent')?.checked||false
+    };
+
+    if(file)payload.photo=await fileToPayload(file);
+
+    await server('submitFinisherPhoto',payload);
+
+    e.target.reset();
+    prepareFinisherEventSelect();
+
+    notice(
+      'Foto finisher berhasil diupload dan sedang menunggu persetujuan admin.',
+      'success'
+    );
+
+    showFinisherUploadSuccess();
+
+  }catch(err){
+    notice('Gagal mengirim foto: '+err.message,'error');
+  }finally{
+    if(btn){
+      btn.disabled=false;
+      btn.textContent='Kirim Foto';
+    }
+  }
+}
+
+function renderAdminFinishers(){
+  const box=$('adminFinishersContent');
+  if(!box)return;
+
+  const items=ADMIN.finishers||[];
+
+  box.innerHTML=items.length
+    ? items.map(x=>`
+      <article class="finisherAdminCard">
+        <div class="finisherAdminPhoto">
+          <img src="${esc(x.photo)}" alt="">
+        </div>
+        <div class="finisherAdminBody">
+          <div class="contentAdminCardTop">
+            <div>
+              <span class="sectionEyebrow">${esc(x.eventName||'Race')}</span>
+              <h3>${esc(x.name)}</h3>
+            </div>
+            <span class="contentState ${x.status==='APPROVED'?'active':''}">
+              ${esc(x.status)}
+            </span>
+          </div>
+
+          <p>
+            ${esc(x.email)}
+            ${x.raceDate?' · '+esc(formatDateID(x.raceDate)):''}
+            ${x.category?' · '+esc(x.category):''}
+          </p>
+
+          ${x.instagram?`<p>@${esc(String(x.instagram).replace(/^@/,''))}</p>`:''}
+          ${x.caption?`<p>${esc(x.caption)}</p>`:''}
+          ${x.rejectReason?`<p class="finisherReject">Alasan: ${esc(x.rejectReason)}</p>`:''}
+
+          <div class="mediaAdminActions">
+            <button class="btn" data-finisher-edit="${esc(x.id)}">✎ Edit Data</button>
+            ${x.status!=='APPROVED'
+              ? `<button class="btn primary" data-finisher-approve="${esc(x.id)}">Approve</button>`
+              : ''
+            }
+            ${x.status!=='REJECTED'
+              ? `<button class="btn danger" data-finisher-reject="${esc(x.id)}">Tolak</button>`
+              : ''
+            }
+          </div>
+        </div>
+      </article>
+    `).join('')
+    : '<div class="panel panelPad"><p class="muted">Belum ada submission finisher.</p></div>';
+}
+
+function adminFinisherDateOptions_(iso){
+  const p=finisherDateParts_(iso);
+  const now=new Date();
+  const months=[
+    ['01','Januari'],['02','Februari'],['03','Maret'],['04','April'],
+    ['05','Mei'],['06','Juni'],['07','Juli'],['08','Agustus'],
+    ['09','September'],['10','Oktober'],['11','November'],['12','Desember']
+  ];
+  const years=[];
+  for(let y=now.getFullYear();y>=now.getFullYear()-30;y--)years.push(String(y));
+  return `
+    <div class="finisherDateSelects">
+      <select id="adminFinisherDay">
+        <option value="">Hari</option>
+        ${Array.from({length:31},(_,i)=>{
+          const v=String(i+1).padStart(2,'0');
+          return `<option value="${v}" ${p.day===v?'selected':''}>${i+1}</option>`;
+        }).join('')}
+      </select>
+      <select id="adminFinisherMonth">
+        <option value="">Bulan</option>
+        ${months.map(([v,n])=>`<option value="${v}" ${p.month===v?'selected':''}>${n}</option>`).join('')}
+      </select>
+      <select id="adminFinisherYear">
+        <option value="">Tahun</option>
+        ${years.map(v=>`<option value="${v}" ${p.year===v?'selected':''}>${v}</option>`).join('')}
+      </select>
+    </div>`;
+}
+
+function closeAdminFinisherEditor(){
+  $('adminFinisherEditModal')?.remove();
+}
+
+function openAdminFinisherEditor(id){
+  const x=(ADMIN.finishers||[]).find(v=>String(v.id)===String(id));
+  if(!x){notice('Data finisher tidak ditemukan.','error');return;}
+
+  closeAdminFinisherEditor();
+
+  const modal=document.createElement('div');
+  modal.id='adminFinisherEditModal';
+  modal.className='ztrFinisherAdminModal';
+  modal.innerHTML=`
+    <div class="ztrFinisherAdminDialog">
+      <div class="ztrFinisherAdminHead">
+        <div>
+          <span class="sectionEyebrow">ADMIN FINISHER</span>
+          <h2>Edit Data Finisher</h2>
+          <p>Perubahan yang disimpan akan kembali berstatus PENDING untuk diperiksa sebelum dipublikasikan.</p>
+        </div>
+        <button type="button" class="btn" data-finisher-edit-close>✕</button>
+      </div>
+
+      <form id="adminFinisherEditForm">
+        <input type="hidden" id="adminFinisherId" value="${esc(x.id)}">
+
+        <div class="ztrFinisherEditGrid">
+          <div class="field">
+            <label>Nama Runner</label>
+            <input id="adminFinisherName" value="${esc(x.name||'')}" required>
+          </div>
+          <div class="field">
+            <label>Instagram</label>
+            <input id="adminFinisherInstagram" value="${esc(x.instagram||'')}" placeholder="@username">
+          </div>
+          <div class="field ztrFinisherEditWide">
+            <label>Nama Race</label>
+            <input id="adminFinisherEventName" value="${esc(x.eventName||'')}" required>
+          </div>
+          <div class="field ztrFinisherEditWide">
+            <label>Tanggal Race</label>
+            ${adminFinisherDateOptions_(x.raceDate||'')}
+          </div>
+          <div class="field">
+            <label>Kategori</label>
+            <input id="adminFinisherCategory" value="${esc(x.category||'')}" placeholder="5K / 10K / HM / FM">
+          </div>
+          <div class="field">
+            <label>Ganti Foto (opsional)</label>
+            <input id="adminFinisherPhoto" type="file" accept="image/jpeg,image/png,image/webp">
+            <small>Biarkan kosong jika foto tidak perlu diganti. Maksimal 10 MB.</small>
+          </div>
+          <div class="field ztrFinisherEditWide">
+            <label>Caption</label>
+            <textarea id="adminFinisherCaption" rows="4">${esc(x.caption||'')}</textarea>
+          </div>
+        </div>
+
+        <div class="mediaAdminActions ztrFinisherEditActions">
+          <button type="button" class="btn" data-finisher-edit-close>Batal</button>
+          <button type="submit" class="btn primary" id="adminFinisherEditSave">Simpan Perubahan</button>
+        </div>
+      </form>
+    </div>
+  `;
+
+  document.body.appendChild(modal);
+  $('adminFinisherEditForm')?.addEventListener('submit',saveAdminFinisherEdit);
+}
+
+async function saveAdminFinisherEdit(e){
+  e.preventDefault();
+  const btn=$('adminFinisherEditSave');
+
+  try{
+    const d=$('adminFinisherDay')?.value||'';
+    const m=$('adminFinisherMonth')?.value||'';
+    const y=$('adminFinisherYear')?.value||'';
+
+    if(!d||!m||!y)throw new Error('Tanggal race wajib dipilih lengkap.');
+
+    const max=finisherDaysInMonth_(y,m);
+    if(Number(d)>max)throw new Error('Tanggal race tidak valid untuk bulan yang dipilih.');
+
+    const raceDate=`${y}-${m}-${d}`;
+    const today=new Date();
+    const todayIso=[
+      today.getFullYear(),
+      String(today.getMonth()+1).padStart(2,'0'),
+      String(today.getDate()).padStart(2,'0')
+    ].join('-');
+
+    if(raceDate>=todayIso)throw new Error('Tanggal race harus merupakan tanggal yang sudah selesai.');
+
+    const file=$('adminFinisherPhoto')?.files?.[0]||null;
+    if(file && file.size>10*1024*1024)throw new Error('Ukuran foto maksimal 10 MB.');
+
+    if(btn){btn.disabled=true;btn.textContent='Menyimpan…';}
+
+    const payload={
+      id:$('adminFinisherId')?.value||'',
+      name:$('adminFinisherName')?.value||'',
+      instagram:$('adminFinisherInstagram')?.value||'',
+      eventName:$('adminFinisherEventName')?.value||'',
+      raceDate,
+      category:$('adminFinisherCategory')?.value||'',
+      caption:$('adminFinisherCaption')?.value||''
+    };
+
+    if(file)payload.photo=await fileToPayload(file);
+
+    await server('updateFinisherAdmin',payload);
+
+    closeAdminFinisherEditor();
+    await refreshAdmin();
+    adminView('finishers');
+    renderAdminFinishers();
+    notice('Data finisher berhasil diperbarui dan dikembalikan ke status PENDING.','success');
+  }catch(err){
+    notice('Gagal mengubah data finisher: '+err.message,'error');
+  }finally{
+    if(btn){btn.disabled=false;btn.textContent='Simpan Perubahan';}
+  }
+}
+
+async function reviewFinisher(id,decision){
+  let reason='';
+
+  if(decision==='REJECTED'){
+    reason=prompt('Alasan penolakan foto:')||'';
+    if(!reason)return;
+  }
+
+  try{
+    await server('reviewFinisherAdmin',{id,decision,reason});
+    await refreshAdmin();
+    adminView('finishers');
+    renderAdminFinishers();
+
+    notice(
+      decision==='APPROVED'
+        ? 'Foto disetujui dan masuk Gallery.'
+        : 'Foto ditolak.',
+      'success'
+    );
+  }catch(e){
+    notice('Gagal memproses foto: '+e.message,'error');
+  }
+}
+
+
+/* =========================================================
+   ABOUT ZTR V2
+========================================================= */
+function renderAboutPage(){
+  const box=$('aboutPage');if(!box)return;const a=PUBLIC.about;
+  if(!a||!a.enabled){box.innerHTML='<div class="panel panelPad"><p class="muted">Halaman Tentang Kami belum diaktifkan.</p></div>';return}
+  const st=a.stats||{},missions=a.missions||[],values=a.values||[],journey=a.journey||[],team=a.team||[];
+  box.innerHTML=`
+    <section class="aboutHero aboutHeroV2"><div class="aboutHeroContent"><span class="sectionEyebrow">TENTANG KAMI</span><h1>${esc(a.title||'Zero To Runners Cirebon')}</h1><h2>${esc(a.tagline||'No Pace, No Pressure. Just Start.')}</h2><p>${esc(a.intro||'')}</p></div></section>
+    <section class="aboutTwo"><article class="aboutInfoCard"><span class="sectionEyebrow">OUR STORY</span><h2>Cerita Kami</h2><p>${esc(a.story||'')}</p></article><article class="aboutInfoCard"><span class="sectionEyebrow">OUR VISION</span><h2>Visi</h2><p>${esc(a.vision||'')}</p></article></section>
+    ${missions.length?`<section class="aboutSection"><div class="sectionHead"><div><span class="sectionEyebrow">OUR MISSION</span><h2>Misi ZTR</h2></div></div><div class="aboutCardGrid">${missions.map((x,i)=>`<article class="aboutDetailCard"><span class="aboutCardNo">${String(i+1).padStart(2,'0')}</span><h3>${esc(x.title)}</h3>${x.description?`<p>${esc(x.description)}</p>`:''}</article>`).join('')}</div></section>`:''}
+    ${values.length?`<section class="aboutSection"><div class="sectionHead"><div><span class="sectionEyebrow">OUR VALUES</span><h2>Nilai Komunitas</h2></div></div><div class="aboutCardGrid">${values.map((x,i)=>`<article class="aboutDetailCard aboutValueCard"><span class="aboutCardNo">${String(i+1).padStart(2,'0')}</span><h3>${esc(x.title)}</h3>${x.description?`<p>${esc(x.description)}</p>`:''}</article>`).join('')}</div></section>`:''}
+    <section class="aboutStats"><div><b>${st.runners||0}</b><span>RUNNERS</span></div><div><b>${st.races||0}</b><span>RACES</span></div><div><b>${st.flyers||0}</b><span>FLYERS</span></div><div><b>${st.finishers||0}</b><span>FINISHERS</span></div></section>
+    ${journey.length?`<section class="aboutSection"><div class="sectionHead"><div><span class="sectionEyebrow">OUR JOURNEY</span><h2>Perjalanan ZTR</h2></div></div><div class="aboutTimeline">${journey.map(x=>`<article><b>${esc(x.year)}</b><div><h3>${esc(x.title)}</h3><p>${esc(x.description)}</p></div></article>`).join('')}</div></section>`:''}
+    ${team.length?`<section class="aboutSection"><div class="sectionHead"><div><span class="sectionEyebrow">MEET THE TEAM</span><h2>Pengurus ZTR</h2></div></div><div class="aboutTeamGrid aboutTeamTextOnly">${team.map(x=>`<article class="aboutTeamCard"><span class="aboutTeamMark">ZTR</span><h3>${esc(x.name)}</h3><p>${esc(x.role)}</p>${x.instagram?`<small>${esc(x.instagram)}</small>`:''}</article>`).join('')}</div></section>`:''}
+    <style>
+      .aboutCTA.aboutCTAV4{
+        max-width:100%;
+        margin-left:auto;
+        margin-right:auto;
+        padding:42px 38px;
+        border:1px solid rgba(166,255,0,.32);
+        border-radius:22px;
+        background:#061008;
+        text-align:center;
+      }
+      .aboutCTAV4 .aboutCTACopy{
+        width:min(760px,100%);
+        margin:0 auto;
+      }
+      .aboutCTAV4 .sectionEyebrow{
+        display:inline-flex;
+        align-items:center;
+        justify-content:center;
+        gap:7px;
+        color:#a6ff00;
+        font-size:11px;
+        font-weight:800;
+        letter-spacing:.13em;
+      }
+      .aboutCTAV4 h2{
+        margin:10px 0 12px;
+        color:#fff;
+        font-size:clamp(34px,4vw,50px);
+        line-height:1.02;
+        letter-spacing:-.035em;
+      }
+      .aboutCTAV4 h2 .ctaAccent{color:#a6ff00}
+      .aboutCTAV4 p{
+        max-width:650px;
+        margin:0 auto;
+        color:#bdc8c0;
+        font-size:14px;
+        line-height:1.65;
+      }
+      .aboutCTAV4 .aboutCTAActions{
+        display:flex;
+        justify-content:center;
+        align-items:center;
+        flex-wrap:wrap;
+        gap:10px;
+        margin-top:24px;
+      }
+      .aboutCTAV4 .aboutCTAButton{
+        display:inline-flex;
+        align-items:center;
+        justify-content:center;
+        gap:9px;
+        min-height:46px;
+        padding:0 18px;
+        border:1px solid #2a4933;
+        border-radius:10px;
+        background:#0a1610;
+        color:#eef8f0;
+        text-decoration:none;
+        font-size:13px;
+        font-weight:800;
+      }
+      .aboutCTAV4 .aboutCTAButton svg{
+        width:17px;
+        height:17px;
+        flex:0 0 17px;
+      }
+      .aboutCTAV4 .aboutCTAButton.primary{
+        border-color:#a6ff00;
+        background:#a6ff00;
+        color:#071008;
+      }
+      .aboutCTAV4 .aboutCTAFoot{
+        display:block;
+        margin-top:22px;
+        color:#6f7e73;
+        font-size:10px;
+        line-height:1.5;
+      }
+      @media(max-width:720px){
+        .aboutCTA.aboutCTAV4{
+          padding:30px 20px 26px;
+          border-radius:17px;
+        }
+        .aboutCTAV4 .sectionEyebrow{
+          font-size:10px;
+          letter-spacing:.11em;
+        }
+        .aboutCTAV4 h2{
+          margin-top:10px;
+          font-size:36px;
+        }
+        .aboutCTAV4 p{
+          font-size:14px;
+          line-height:1.6;
+        }
+        .aboutCTAV4 .aboutCTAActions{
+          margin-top:22px;
+          flex-direction:column;
+          align-items:stretch;
+          gap:10px;
+        }
+        .aboutCTAV4 .aboutCTAButton{
+          width:100%;
+          min-height:50px;
+          padding:0 14px;
+        }
+        .aboutCTAV4 .aboutCTAFoot{
+          margin-top:20px;
+          padding:0 8px;
+        }
+      }
+    </style>
+    <section class="aboutCTA aboutCTAV4">
+      <div class="aboutCTACopy">
+        <span class="sectionEyebrow">
+          <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/></svg>
+          ZERO TO RUNNERS CIREBON
+        </span>
+        <h2>${esc(a.joinTitle||'Ready to Start?').replace(/Start\?/i,'<span class="ctaAccent">Start?</span>')}</h2>
+        <p>${esc(a.joinText||'')}</p>
+        <div class="aboutCTAActions">
+          ${a.joinUrl?`<a class="aboutCTAButton primary" href="${esc(a.joinUrl)}" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3ZM8 11c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3Zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5C15 14.17 10.33 13 8 13Zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5Z"/></svg>
+            Gabung Bersama ZTR
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m13.2 5.2 6.8 6.8-6.8 6.8-1.4-1.4 4.4-4.4H4v-2h12.2l-4.4-4.4 1.4-1.4Z"/></svg>
+          </a>`:''}
+          ${a.instagramUrl?`<a class="aboutCTAButton" href="${esc(a.instagramUrl)}" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 2h10a5 5 0 0 1 5 5v10a5 5 0 0 1-5 5H7a5 5 0 0 1-5-5V7a5 5 0 0 1 5-5Zm0 2a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3V7a3 3 0 0 0-3-3H7Zm10.5 1.5A1.5 1.5 0 1 1 16 7a1.5 1.5 0 0 1 1.5-1.5ZM12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10Zm0 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z"/></svg>
+            Instagram ZTR
+          </a>`:''}
+        </div>
+        <small class="aboutCTAFoot">ZTR Race Hub · No Pace, No Pressure. Just Start.</small>
+      </div>
+    </section>`;
+}
+function renderAdminAbout(){
+  const a=ADMIN.about,form=$('aboutContentForm');if(!form||!a)return;
+  $('aboutEnabled').checked=!!a.enabled;$('aboutTitle').value=a.title||'';$('aboutTagline').value=a.tagline||'';$('aboutIntro').value=a.intro||'';$('aboutStory').value=a.story||'';$('aboutVision').value=a.vision||'';$('aboutJoinTitle').value=a.joinTitle||'';$('aboutJoinText').value=a.joinText||'';$('aboutInstagramUrl').value=a.instagramUrl||'';$('aboutJoinUrl').value=a.joinUrl||'';
+  const st=a.stats||{};$('aboutAdminStats').innerHTML=`<div class="aboutAdminStats"><div><b>${st.runners||0}</b><span>Runner</span></div><div><b>${st.races||0}</b><span>Race</span></div><div><b>${st.flyers||0}</b><span>Flyer</span></div><div><b>${st.finishers||0}</b><span>Finisher</span></div></div>`;
+  renderAboutMissionAdmin();renderAboutValueAdmin();renderAboutTeamAdmin();renderAboutJourneyAdmin();
+  if(form.dataset.bound!=='1'){form.dataset.bound='1';form.addEventListener('submit',saveAboutContentForm);$('aboutMissionForm')?.addEventListener('submit',saveAboutMissionForm);$('aboutValueForm')?.addEventListener('submit',saveAboutValueForm);$('aboutTeamForm')?.addEventListener('submit',saveAboutTeamForm);$('aboutJourneyForm')?.addEventListener('submit',saveAboutJourneyForm);$('aboutMissionReset')?.addEventListener('click',resetAboutMissionForm);$('aboutValueReset')?.addEventListener('click',resetAboutValueForm);$('aboutTeamReset')?.addEventListener('click',resetAboutTeamForm);$('aboutJourneyReset')?.addEventListener('click',resetAboutJourneyForm)}
+}
+async function saveAboutContentForm(e){e.preventDefault();const b=$('aboutSaveButton');try{b.disabled=true;await server('saveAboutContent',{enabled:$('aboutEnabled').checked,title:$('aboutTitle').value,tagline:$('aboutTagline').value,intro:$('aboutIntro').value,story:$('aboutStory').value,vision:$('aboutVision').value,joinTitle:$('aboutJoinTitle').value,joinText:$('aboutJoinText').value,instagramUrl:$('aboutInstagramUrl').value,joinUrl:$('aboutJoinUrl').value});await refreshAdmin();adminView('about');renderAdminAbout();notice('Tentang ZTR berhasil disimpan.','success')}catch(x){notice('Gagal menyimpan Tentang ZTR: '+x.message,'error')}finally{b.disabled=false}}
+function aboutAdminRows_(boxId,items,type){const box=$(boxId);if(!box)return;box.innerHTML=items.map(x=>`<div class="aboutAdminRow"><div><b>${esc(x.title)}</b><small>Urutan ${x.sortOrder} · ${x.active?'Aktif':'Nonaktif'}</small>${x.description?`<p>${esc(x.description)}</p>`:''}</div><div><button class="btn" data-about-${type}-edit="${esc(x.id)}">Edit</button><button class="btn danger" data-about-${type}-delete="${esc(x.id)}">Hapus</button></div></div>`).join('')||'<p class="muted">Belum ada data.</p>'}
+function renderAboutMissionAdmin(){aboutAdminRows_('aboutMissionList',ADMIN.about?.missions||[],'mission')}
+function resetAboutMissionForm(){['aboutMissionId','aboutMissionTitle','aboutMissionDescription'].forEach(id=>$(id).value='');$('aboutMissionSort').value='10';$('aboutMissionActive').checked=true}
+async function saveAboutMissionForm(e){e.preventDefault();try{await server('saveAboutMission',{id:$('aboutMissionId').value,title:$('aboutMissionTitle').value,description:$('aboutMissionDescription').value,sortOrder:$('aboutMissionSort').value,active:$('aboutMissionActive').checked});resetAboutMissionForm();await refreshAdmin();adminView('about');renderAdminAbout();notice('Misi disimpan.','success')}catch(x){notice('Gagal menyimpan misi: '+x.message,'error')}}
+function editAboutMission(id){const x=(ADMIN.about?.missions||[]).find(v=>v.id===id);if(!x)return;$('aboutMissionId').value=x.id;$('aboutMissionTitle').value=x.title;$('aboutMissionDescription').value=x.description||'';$('aboutMissionSort').value=x.sortOrder||0;$('aboutMissionActive').checked=!!x.active}
+async function deleteAboutMissionUi(id){if(!confirm('Hapus misi ini?'))return;try{await server('deleteAboutMission',id);await refreshAdmin();adminView('about');renderAdminAbout();notice('Misi dihapus.','success')}catch(x){notice('Gagal menghapus misi: '+x.message,'error')}}
+function renderAboutValueAdmin(){aboutAdminRows_('aboutValueList',ADMIN.about?.values||[],'value')}
+function resetAboutValueForm(){['aboutValueId','aboutValueTitle','aboutValueDescription'].forEach(id=>$(id).value='');$('aboutValueSort').value='10';$('aboutValueActive').checked=true}
+async function saveAboutValueForm(e){e.preventDefault();try{await server('saveAboutValue',{id:$('aboutValueId').value,title:$('aboutValueTitle').value,description:$('aboutValueDescription').value,sortOrder:$('aboutValueSort').value,active:$('aboutValueActive').checked});resetAboutValueForm();await refreshAdmin();adminView('about');renderAdminAbout();notice('Nilai disimpan.','success')}catch(x){notice('Gagal menyimpan nilai: '+x.message,'error')}}
+function editAboutValue(id){const x=(ADMIN.about?.values||[]).find(v=>v.id===id);if(!x)return;$('aboutValueId').value=x.id;$('aboutValueTitle').value=x.title;$('aboutValueDescription').value=x.description||'';$('aboutValueSort').value=x.sortOrder||0;$('aboutValueActive').checked=!!x.active}
+async function deleteAboutValueUi(id){if(!confirm('Hapus nilai ini?'))return;try{await server('deleteAboutValue',id);await refreshAdmin();adminView('about');renderAdminAbout();notice('Nilai dihapus.','success')}catch(x){notice('Gagal menghapus nilai: '+x.message,'error')}}
+function renderAboutTeamAdmin(){const box=$('aboutTeamList'),items=ADMIN.about?.team||[];if(!box)return;box.innerHTML=items.map(x=>`<div class="aboutAdminRow"><div><b>${esc(x.name)}</b><small>${esc(x.role)} · ${x.active?'Aktif':'Nonaktif'}</small></div><div><button class="btn" data-about-team-edit="${esc(x.id)}">Edit</button><button class="btn danger" data-about-team-delete="${esc(x.id)}">Hapus</button></div></div>`).join('')||'<p class="muted">Belum ada pengurus.</p>'}
+function resetAboutTeamForm(){['aboutTeamId','aboutTeamName','aboutTeamRole','aboutTeamInstagram'].forEach(id=>$(id).value='');$('aboutTeamSort').value='10';$('aboutTeamActive').checked=true}
+async function saveAboutTeamForm(e){e.preventDefault();try{await server('saveAboutTeam',{id:$('aboutTeamId').value,name:$('aboutTeamName').value,role:$('aboutTeamRole').value,instagram:$('aboutTeamInstagram').value,sortOrder:$('aboutTeamSort').value,active:$('aboutTeamActive').checked});resetAboutTeamForm();await refreshAdmin();adminView('about');renderAdminAbout();notice('Pengurus disimpan.','success')}catch(x){notice('Gagal menyimpan pengurus: '+x.message,'error')}}
+function editAboutTeam(id){const x=(ADMIN.about?.team||[]).find(v=>v.id===id);if(!x)return;$('aboutTeamId').value=x.id;$('aboutTeamName').value=x.name;$('aboutTeamRole').value=x.role;$('aboutTeamInstagram').value=x.instagram||'';$('aboutTeamSort').value=x.sortOrder||0;$('aboutTeamActive').checked=!!x.active}
+async function deleteAboutTeamUi(id){if(!confirm('Hapus pengurus ini?'))return;try{await server('deleteAboutTeam',id);await refreshAdmin();adminView('about');renderAdminAbout();notice('Pengurus dihapus.','success')}catch(x){notice('Gagal menghapus: '+x.message,'error')}}
+function renderAboutJourneyAdmin(){const box=$('aboutJourneyList'),items=ADMIN.about?.journey||[];if(!box)return;box.innerHTML=items.map(x=>`<div class="aboutAdminRow"><div><b>${esc(x.year)} · ${esc(x.title)}</b><small>${x.active?'Aktif':'Nonaktif'}</small></div><div><button class="btn" data-about-journey-edit="${esc(x.id)}">Edit</button><button class="btn danger" data-about-journey-delete="${esc(x.id)}">Hapus</button></div></div>`).join('')||'<p class="muted">Belum ada timeline.</p>'}
+function resetAboutJourneyForm(){['aboutJourneyId','aboutJourneyYear','aboutJourneyTitle','aboutJourneyDescription'].forEach(id=>$(id).value='');$('aboutJourneySort').value='10';$('aboutJourneyActive').checked=true}
+async function saveAboutJourneyForm(e){e.preventDefault();try{await server('saveAboutJourney',{id:$('aboutJourneyId').value,year:$('aboutJourneyYear').value,title:$('aboutJourneyTitle').value,description:$('aboutJourneyDescription').value,sortOrder:$('aboutJourneySort').value,active:$('aboutJourneyActive').checked});resetAboutJourneyForm();await refreshAdmin();adminView('about');renderAdminAbout();notice('Timeline disimpan.','success')}catch(x){notice('Gagal menyimpan timeline: '+x.message,'error')}}
+function editAboutJourney(id){const x=(ADMIN.about?.journey||[]).find(v=>v.id===id);if(!x)return;$('aboutJourneyId').value=x.id;$('aboutJourneyYear').value=x.year;$('aboutJourneyTitle').value=x.title;$('aboutJourneyDescription').value=x.description||'';$('aboutJourneySort').value=x.sortOrder||0;$('aboutJourneyActive').checked=!!x.active}
+async function deleteAboutJourneyUi(id){if(!confirm('Hapus timeline ini?'))return;try{await server('deleteAboutJourney',id);await refreshAdmin();adminView('about');renderAdminAbout();notice('Timeline dihapus.','success')}catch(x){notice('Gagal menghapus: '+x.message,'error')}}
+
+
+/* =========================================================
+   GLOBAL CLICK HANDLER
+========================================================= */
+
+document.addEventListener(
+  'click',
+  event => {
+
+    const memberButton =
+      event.target.closest('[data-view]');
+
+    if (memberButton) {
+      setView(
+        memberButton.dataset.view
+      );
+    }
+
+
+    const goButton =
+      event.target.closest('[data-go]');
+
+    if (goButton) {
+      setView(
+        goButton.dataset.go
+      );
+    }
+
+
+    const adminButton =
+      event.target.closest('[data-admin-view]');
+
+    if (adminButton) {
+      adminView(
+        adminButton.dataset.adminView
+      );
+    }
+
+
+    const registerEventButton =
+      event.target.closest(
+        '[data-register-event]'
+      );
+
+    if (registerEventButton) {
+      setView('register');
+
+      $('regEvent').value =
+        registerEventButton.dataset.registerEvent;
+
+      updateSelectedEvent();
+    }
+
+
+    const runnerFilterButton=event.target.closest('[data-runner-filter]');
+    if(runnerFilterButton){
+      runnerFilter=runnerFilterButton.dataset.runnerFilter||'Semua';
+      runnerOpenId='';renderCompactAdminRunners();return;
+    }
+    const runnerDetailButton=event.target.closest('[data-runner-detail]');
+    if(runnerDetailButton){
+      const id=runnerDetailButton.dataset.runnerDetail||'';
+      runnerOpenId=runnerOpenId===id?'':id;
+      renderCompactAdminRunners();return;
+    }
+
+    const saveRunnerButton =
+      event.target.closest(
+        '[data-save-runner]'
+      );
+
+    if (saveRunnerButton) {
+      saveRunner(
+        saveRunnerButton.dataset.saveRunner
+      );
+    }
+
+
+    const flyerFilterButton=event.target.closest('[data-flyer-filter]');
+    if(flyerFilterButton){
+      flyerFilter=flyerFilterButton.dataset.flyerFilter||'Semua';
+      flyerOpenId='';
+      renderCompactAdminFlyers();
+      return;
+    }
+
+    const flyerDetailButton=event.target.closest('[data-flyer-detail]');
+    if(flyerDetailButton){
+      const id=flyerDetailButton.dataset.flyerDetail||'';
+      flyerOpenId=flyerOpenId===id?'':id;
+      zfcCurrentPhoto=null;
+      renderCompactAdminFlyers();
+      return;
+    }
+
+    const flyerPhotoButton=event.target.closest('[data-flyer-photo]');
+    if(flyerPhotoButton){loadFlyerPrivatePhoto(flyerPhotoButton.dataset.flyerPhoto);return;}
+    const flyerZoomButton=event.target.closest('[data-flyer-zoom]');
+    if(flyerZoomButton){zoomFlyerPhoto(flyerZoomButton.dataset.flyerZoom);return;}
+    const flyerDownloadButton=event.target.closest('[data-flyer-download]');
+    if(flyerDownloadButton){downloadFlyerPhoto(flyerDownloadButton.dataset.flyerDownload);return;}
+
+    const saveFlyerButton =
+      event.target.closest(
+        '[data-save-flyer]'
+      );
+
+    if (saveFlyerButton) {
+      saveFlyer(
+        saveFlyerButton.dataset.saveFlyer
+      );
+    }
+
+
+
+    if (!event.target.closest('.ztrMinimalMenu')) {
+      document.querySelectorAll('.ztrMinimalMenu[open]').forEach(menu => { menu.open = false; });
+    }
+
+    const supportNavButton=event.target.closest('[data-support-nav]');
+    if(supportNavButton){
+      const homeButton=document.querySelector('[data-view="dashboard"]');
+      if(homeButton) homeButton.click();
+      setTimeout(()=>{
+        const section=$('memberSupportSection');
+        if(section && !section.classList.contains('hidden')) section.scrollIntoView({behavior:'smooth',block:'start'});
+        else notice('Contact & Support belum diaktifkan.','error');
+      },120);
+    }
+
+    const aboutMissionEdit=event.target.closest('[data-about-mission-edit]');
+    if(aboutMissionEdit){editAboutMission(aboutMissionEdit.dataset.aboutMissionEdit);}
+    const aboutMissionDelete=event.target.closest('[data-about-mission-delete]');
+    if(aboutMissionDelete){deleteAboutMissionUi(aboutMissionDelete.dataset.aboutMissionDelete);}
+    const aboutValueEdit=event.target.closest('[data-about-value-edit]');
+    if(aboutValueEdit){editAboutValue(aboutValueEdit.dataset.aboutValueEdit);}
+    const aboutValueDelete=event.target.closest('[data-about-value-delete]');
+    if(aboutValueDelete){deleteAboutValueUi(aboutValueDelete.dataset.aboutValueDelete);}
+
+    const aboutTeamEdit=event.target.closest('[data-about-team-edit]');
+    if(aboutTeamEdit){editAboutTeam(aboutTeamEdit.dataset.aboutTeamEdit);}
+    const aboutTeamDelete=event.target.closest('[data-about-team-delete]');
+    if(aboutTeamDelete){deleteAboutTeamUi(aboutTeamDelete.dataset.aboutTeamDelete);}
+    const aboutJourneyEdit=event.target.closest('[data-about-journey-edit]');
+    if(aboutJourneyEdit){editAboutJourney(aboutJourneyEdit.dataset.aboutJourneyEdit);}
+    const aboutJourneyDelete=event.target.closest('[data-about-journey-delete]');
+    if(aboutJourneyDelete){deleteAboutJourneyUi(aboutJourneyDelete.dataset.aboutJourneyDelete);}
+
+    const editFinisher=event.target.closest('[data-finisher-edit]');
+    if(editFinisher){openAdminFinisherEditor(editFinisher.dataset.finisherEdit);}
+    const closeFinisherEdit=event.target.closest('[data-finisher-edit-close]');
+    if(closeFinisherEdit){closeAdminFinisherEditor();}
+
+    const approveFinisher=event.target.closest('[data-finisher-approve]');
+    if(approveFinisher){reviewFinisher(approveFinisher.dataset.finisherApprove,'APPROVED');}
+    const rejectFinisher=event.target.closest('[data-finisher-reject]');
+    if(rejectFinisher){reviewFinisher(rejectFinisher.dataset.finisherReject,'REJECTED');}
+
+    const openQrisButton=event.target.closest('[data-open-qris]');
+    if(openQrisButton){openSupportQris();}
+    const closeQrisButton=event.target.closest('[data-close-qris]');
+    if(closeQrisButton){closeSupportQris();}
+
+    const editRuleButton=event.target.closest('[data-edit-rule]');
+    if(editRuleButton){editRule(editRuleButton.dataset.editRule);}
+    const toggleRuleButton=event.target.closest('[data-toggle-rule]');
+    if(toggleRuleButton){toggleRule(toggleRuleButton.dataset.toggleRule,toggleRuleButton.dataset.ruleActive==='1');}
+    const deleteRuleButton=event.target.closest('[data-delete-rule]');
+    if(deleteRuleButton){removeRule(deleteRuleButton.dataset.deleteRule);}
+
+    const editAnnouncementButton=event.target.closest('[data-edit-announcement]');
+    if(editAnnouncementButton){editAnnouncement(editAnnouncementButton.dataset.editAnnouncement);}
+    const toggleAnnouncementButton=event.target.closest('[data-toggle-announcement]');
+    if(toggleAnnouncementButton){toggleAnnouncement(toggleAnnouncementButton.dataset.toggleAnnouncement,toggleAnnouncementButton.dataset.announcementActive==='1');}
+    const deleteAnnouncementButton=event.target.closest('[data-delete-announcement]');
+    if(deleteAnnouncementButton){removeAnnouncement(deleteAnnouncementButton.dataset.deleteAnnouncement);}
+
+
+    const editMediaButton=event.target.closest('[data-edit-media]');
+    if(editMediaButton){editMedia(editMediaButton.dataset.editMedia);}
+
+    const toggleMediaButton=event.target.closest('[data-toggle-media]');
+    if(toggleMediaButton){toggleMedia(toggleMediaButton.dataset.toggleMedia,toggleMediaButton.dataset.mediaActive==='1');}
+
+    const deleteMediaButton=event.target.closest('[data-delete-media]');
+    if(deleteMediaButton){removeMedia(deleteMediaButton.dataset.deleteMedia);}
+
+
+    const editEventButton =
+      event.target.closest(
+        '[data-edit-event]'
+      );
+
+    if (editEventButton) {
+      editEvent(
+        editEventButton.dataset.editEvent
+      );
+    }
+
+  }
+);
+
+
+/* =========================================================
+   ERROR HANDLING
+========================================================= */
+
+window.addEventListener(
+  'error',
+  event => {
+    notice(
+      'JavaScript error: ' + event.message,
+      'error'
+    );
+  }
+);
+
+
+window.addEventListener(
+  'unhandledrejection',
+  event => {
+    notice(
+      'Proses gagal: ' +
+      (
+        event.reason?.message ||
+        event.reason ||
+        'Unknown error'
+      ),
+      'error'
+    );
+  }
+);
+
+
+/* =========================================================
+   APPLICATION START
+========================================================= */
+
+document.addEventListener(
+  'DOMContentLoaded',
+  async () => {
+
+    const isAdmin =
+      !!(window.ZTR_BOOT && window.ZTR_BOOT.admin);
+
+    const template = $(
+      isAdmin
+        ? 'adminTemplate'
+        : 'memberTemplate'
+    );
+
+    if (!template) {
+      document.body.innerHTML = `
+        <div class="wrap">
+          <div class="notice error">
+            Template aplikasi tidak ditemukan.
+          </div>
+        </div>
+      `;
+
+      return;
+    }
+
+    const mount = $('app');
+    if (!mount) throw new Error('Elemen #app tidak ditemukan pada Index.html');
+    mount.appendChild(template.content.cloneNode(true));
+
+
+    try {
+    if (isAdmin) {
+
+      await loadAdmin();
+
+    } else {
+
+      $('regEvent')
+        ?.addEventListener(
+          'change',
+          updateSelectedEvent
+        );
+
+
+      $('eventSearch')
+        ?.addEventListener(
+          'input',
+          filterEventSearch
+        );
+
+
+      $('registerForm')
+        ?.addEventListener(
+          'submit',
+          submitRegistration
+        );
+
+
+      $('trackButton')
+        ?.addEventListener(
+          'click',
+          track
+        );
+
+
+      $('trackQuery')
+        ?.addEventListener(
+          'keydown',
+          event => {
+            if (event.key === 'Enter') {
+              track();
+            }
+          }
+        );
+
+
+      await loadPublic();
+    }
+    } catch (err) {
+      console.error('[ZTR] Initialization failed:', err);
+      const host = $('app') || document.body;
+      host.insertAdjacentHTML('afterbegin', '<section style="margin:24px auto;max-width:780px;padding:22px;border:1px solid #ff6b6b;border-radius:12px;background:#1b1414;color:#fff;font:15px Arial"><b>ZTR Race Hub gagal dimuat</b><p id="ztrBootError"></p><p>Periksa deployment, izin akses, dan file Apps Script. Salin pesan ini untuk pemeriksaan.</p></section>');
+      const target=$('ztrBootError');if(target)target.textContent=String(err && err.message || err);
+    }
+  }
+);
+
+/* V7: keep the existing event editor accessible when an Edit action is selected. */
+document.addEventListener('click', function(event) {
+  const edit = event.target.closest('[data-edit-event]');
+  if (!edit) return;
+  const editor = document.getElementById('ztrV7EventEditor');
+  if (editor) editor.open = true;
+}, true);
+
+
+/* MASTER EVENT V8 — instant search, status filter, sorting (client-side only) */
+function setupZtrV8EventSearch(){
+  const root=document.getElementById('adminEventsContent');
+  if(!root)return;
+  const search=root.querySelector('#ztrV8EventSearch');
+  const status=root.querySelector('#ztrV8EventStatus');
+  const sort=root.querySelector('#ztrV8EventSort');
+  const reset=root.querySelector('#ztrV8EventReset');
+  const list=root.querySelector('#ztrV8EventRows');
+  const count=root.querySelector('#ztrV8EventResultCount');
+  const empty=root.querySelector('#ztrV8EventEmpty');
+  if(!search||!status||!sort||!list)return;
+  const rows=Array.from(list.querySelectorAll('[data-ztr-v8-event-row]'));
+  const classify=value=>{
+    const x=String(value||'').toLocaleLowerCase('id-ID');
+    if(x.includes('nonaktif'))return 'inactive';
+    if(x.includes('expired')||x.includes('kedaluwarsa'))return 'expired';
+    if(x.includes('dibuka')||x.includes('open'))return 'open';
+    if(x.includes('datang')||x.includes('upcoming'))return 'upcoming';
+    if(x.includes('tutup')||x.includes('closed'))return 'closed';
+    return 'other';
+  };
+  const apply=()=>{
+    const query=search.value.trim().toLocaleLowerCase('id-ID');
+    const filtered=rows.filter(row=>{
+      const matchesQuery=!query||(row.dataset.search||'').includes(query);
+      const matchesStatus=status.value==='all'||classify(row.dataset.status)===status.value;
+      return matchesQuery&&matchesStatus;
+    });
+    const byName=(a,b)=>(a.dataset.name||'').localeCompare(b.dataset.name||'','id');
+    filtered.sort((a,b)=>{
+      if(sort.value==='name-asc')return byName(a,b);
+      if(sort.value==='name-desc')return -byName(a,b);
+      const da=a.dataset.date||'',db=b.dataset.date||'';
+      if(!da)return 1;
+      if(!db)return -1;
+      return sort.value==='date-desc'?db.localeCompare(da)||byName(a,b):da.localeCompare(db)||byName(a,b);
+    });
+    rows.forEach(row=>row.classList.add('hidden'));
+    filtered.forEach(row=>{row.classList.remove('hidden');list.appendChild(row)});
+    if(count)count.textContent=filtered.length+' dari '+rows.length+' event';
+    if(empty)empty.classList.toggle('hidden',filtered.length!==0||rows.length===0);
+  };
+  search.addEventListener('input',apply);
+  status.addEventListener('change',apply);
+  sort.addEventListener('change',apply);
+  if(reset)reset.addEventListener('click',()=>{search.value='';status.value='all';sort.value='date-asc';apply();search.focus()});
+  apply();
+}
+
+
+/* Kalender agenda V9: tanggal ISO YYYY-MM-DD, tanpa parsing locale browser. */
+const v9CalState={year:new Date().getFullYear(),month:new Date().getMonth()};
+function v9CalPad(n){return String(n).padStart(2,'0')}
+function v9CalIso(y,m,d){return `${y}-${v9CalPad(m+1)}-${v9CalPad(d)}`}
+function v9CalSet(value){const input=document.getElementById('v9AgendaDate'),button=document.getElementById('v9AgendaDateDisplay');if(!input||!button)return;const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value||''));if(m){const y=+m[1],mo=+m[2]-1,d=+m[3],check=new Date(y,mo,d);if(check.getFullYear()!==y||check.getMonth()!==mo||check.getDate()!==d)return;input.value=value;v9CalState.year=y;v9CalState.month=mo;button.innerHTML=`${v9CalPad(d)} ${['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'][mo]} ${y} <span aria-hidden="true">▦</span>`}else{input.value='';button.innerHTML='Pilih tanggal kegiatan <span aria-hidden="true">▦</span>'}v9CalRender()}
+function v9CalOpen(open){const pop=document.getElementById('v9AgendaCalendar'),btn=document.getElementById('v9AgendaDateDisplay');if(!pop||!btn)return;pop.classList.toggle('hidden',!open);btn.setAttribute('aria-expanded',String(open));if(open)v9CalRender()}
+function v9CalRender(){const days=document.getElementById('v9CalDays'),months=document.getElementById('v9CalMonth'),years=document.getElementById('v9CalYear');if(!days||!months||!years)return;const names=['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];months.innerHTML=names.map((n,i)=>`<option value="${i}" ${i===v9CalState.month?'selected':''}>${n}</option>`).join('');const thisYear=new Date().getFullYear(),min=Math.min(thisYear-10,v9CalState.year),max=Math.max(thisYear+20,v9CalState.year);years.innerHTML=Array.from({length:max-min+1},(_,i)=>min+i).map(y=>`<option value="${y}" ${y===v9CalState.year?'selected':''}>${y}</option>`).join('');const first=(new Date(v9CalState.year,v9CalState.month,1).getDay()+6)%7,total=new Date(v9CalState.year,v9CalState.month+1,0).getDate(),selected=document.getElementById('v9AgendaDate')?.value||'',today=new Date(),todayIso=v9CalIso(today.getFullYear(),today.getMonth(),today.getDate());days.innerHTML=['Sen','Sel','Rab','Kam','Jum','Sab','Min'].map(d=>`<span class="v9CalWeek">${d}</span>`).join('')+Array.from({length:first},()=>'<span></span>').join('')+Array.from({length:total},(_,i)=>{const iso=v9CalIso(v9CalState.year,v9CalState.month,i+1);return `<button type="button" class="v9CalDay ${iso===selected?'selected':''} ${iso===todayIso?'today':''}" data-v9-day="${iso}" aria-label="${i+1} ${names[v9CalState.month]} ${v9CalState.year}">${i+1}</button>`}).join('')}
+document.addEventListener('click',e=>{const trigger=e.target.closest('#v9AgendaDateDisplay');if(trigger){v9CalOpen(document.getElementById('v9AgendaCalendar')?.classList.contains('hidden'));return}const day=e.target.closest('[data-v9-day]');if(day){v9CalSet(day.dataset.v9Day);v9CalOpen(false);return}if(e.target.closest('#v9CalPrev,#v9CalNext')){const delta=e.target.closest('#v9CalNext')?1:-1;const d=new Date(v9CalState.year,v9CalState.month+delta,1);v9CalState.year=d.getFullYear();v9CalState.month=d.getMonth();v9CalRender();return}if(e.target.closest('#v9CalToday')){const d=new Date();v9CalSet(v9CalIso(d.getFullYear(),d.getMonth(),d.getDate()));v9CalOpen(false);return}if(!e.target.closest('#v9AgendaPicker'))v9CalOpen(false)});
+document.addEventListener('change',e=>{if(e.target.id==='v9CalMonth'||e.target.id==='v9CalYear'){v9CalState.month=Number(document.getElementById('v9CalMonth').value);v9CalState.year=Number(document.getElementById('v9CalYear').value);v9CalRender()}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')v9CalOpen(false)});
+
+/* ZTR V9 COMMUNITY HUB */
+let V9_ADMIN={agendas:[],moments:[]};
+function v10AgendaStatus(x){
+  const date=String(x.date||'');
+  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return 'Upcoming';
+  if(date<today)return 'Expired';
+  if(date>today)return 'Upcoming';
+  const nowWIB=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jakarta',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date());
+  return x.time&&/^\d{2}:\d{2}$/.test(x.time)&&nowWIB<x.time?'Upcoming':'Ongoing';
+}
+function v10AgendaDateLabel(value){
+  const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value||''));
+  if(!m)return 'Tanggal menyusul';
+  const date=new Date(Date.UTC(+m[1],+m[2]-1,+m[3],12));
+  return new Intl.DateTimeFormat('id-ID',{timeZone:'Asia/Jakarta',weekday:'long',day:'numeric',month:'long',year:'numeric'}).format(date);
+}
+function v10AgendaTimeLabel(value){return /^([01]\d|2[0-3]):[0-5]\d$/.test(value||'')?value.replace(':','.')+' WIB':'Waktu menyusul'}
+function v9AgendaCard(x){
+  const status=v10AgendaStatus(x);
+  return `<article class="ztrV9Card ztrV9AgendaCard v10AgendaCard">
+    ${x.flyer?`<img class="ztrV9AgendaFlyer" src="${esc(x.flyer)}" alt="Flyer ${esc(x.title)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'"><div class="v10FlyerFallback" style="display:none">▧<small>Flyer Agenda</small></div>`:`<div class="v10FlyerFallback">▧<small>Flyer Agenda</small></div>`}
+    <div class="ztrV9CardBody"><div class="v10CardTop"><span class="sectionEyebrow">${esc(x.type||'Community Run')}</span><span class="v10Status v10${status}">${status}</span></div>
+    <h3>${esc(x.title)}</h3><p>▦ ${esc(v10AgendaDateLabel(x.date))}</p><p>◷ ${esc(v10AgendaTimeLabel(x.time))}</p>
+    <button type="button" class="v10DetailButton" data-v10-agenda-detail="${esc(x.id)}">Lihat Detail</button></div></article>`;
+}
+function v10OpenAgendaDetail(id){
+  const x=((PUBLIC.communityV9||{}).agendas||[]).find(item=>String(item.id)===String(id));if(!x)return;
+  const status=v10AgendaStatus(x), modal=$('v10AgendaModal'),body=$('v10AgendaModalBody');if(!modal||!body)return;
+  body.innerHTML=`${x.flyer?`<img class="v10ModalFlyer" src="${esc(x.flyer)}" alt="Flyer ${esc(x.title)}">`:''}
+    <div class="v10ModalInner"><div class="v10CardTop"><span class="sectionEyebrow">${esc(x.type||'COMMUNITY RUN')}</span><span class="v10Status v10${status}">${status}</span></div>
+    <h2 id="v10AgendaDetailTitle">${esc(x.title)}</h2><div class="v10DetailMeta"><p>▦ ${esc(v10AgendaDateLabel(x.date))}</p><p>◷ ${esc(v10AgendaTimeLabel(x.time))}</p><p>⌖ ${esc(x.location||'Lokasi menyusul')}</p></div>
+    ${x.description?`<h3>Deskripsi Kegiatan</h3><p class="v10DetailDescription">${esc(x.description)}</p>`:''}
+    ${x.link?`<a class="btn primary v10ExternalLink" href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">Buka Lokasi / Pendaftaran ↗</a>`:''}</div>`;
+  modal.classList.remove('hidden');document.body.classList.add('v10ModalOpen');modal.querySelector('[data-v10-close]')?.focus();
+}
+function v10CloseAgendaDetail(){const m=$('v10AgendaModal');if(m)m.classList.add('hidden');document.body.classList.remove('v10ModalOpen')}
+let v10AgendaFilter='Semua';
+function v10RenderAgendaAll(){
+  const agendas=((PUBLIC.communityV9||{}).agendas||[]),q=String($('v10AgendaSearch')?.value||'').trim().toLocaleLowerCase('id-ID');
+  const items=agendas.filter(x=>(v10AgendaFilter==='Semua'||v10AgendaStatus(x)===v10AgendaFilter)&&(!q||[x.title,x.location,x.type,x.description].some(v=>String(v||'').toLocaleLowerCase('id-ID').includes(q))));
+  const box=$('ztrV9AgendaAll');if(box)box.innerHTML=items.length?items.map(v9AgendaCard).join(''):'<div class="ztrV9Empty">Tidak ada agenda yang sesuai pencarian atau filter.</div>';
+  const count=$('v10AgendaCount');if(count)count.textContent=agendas.length+' Agenda';
+  document.querySelectorAll('[data-v10-filter]').forEach(b=>{const active=b.dataset.v10Filter===v10AgendaFilter;b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active))});
+}
+document.addEventListener('click',e=>{
+  const detail=e.target.closest('[data-v10-agenda-detail]');if(detail){v10OpenAgendaDetail(detail.dataset.v10AgendaDetail);return}
+  const filter=e.target.closest('[data-v10-filter]');if(filter){v10AgendaFilter=filter.dataset.v10Filter;v10RenderAgendaAll();return}
+  if(e.target.closest('[data-v10-close]'))v10CloseAgendaDetail();
+});
+document.addEventListener('input',e=>{if(e.target.id==='v10AgendaSearch')v10RenderAgendaAll()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')v10CloseAgendaDetail()});
+
+function v9MomentCard(x){
+  const photos=Array.isArray(x.photos)?x.photos:[];
+  const first=photos[0];
+  return `<article class="ztrV9Card ztrMomentClickable" role="button" tabindex="0" data-ztr-open-album="${esc(x.id)}" aria-label="Buka galeri ${esc(x.title)} (${photos.length} foto)">
+    ${first?`<img class="ztrV9MomentImg" src="${esc(first.url)}" alt="${esc(x.title)}" loading="lazy">`:`<div class="ztrV9MomentEmpty">ZTR MOMENTS</div>`}
+    <div class="ztrV9CardBody"><span class="sectionEyebrow">${esc(formatDateID(x.date))}</span><h3>${esc(x.title)}</h3>
+    ${x.partner?`<p>Kolaborasi: ${esc(x.partner)}</p>`:''}<p>${esc(x.description||'')}</p>
+    <span class="muted">${photos.length} foto · Klik untuk lihat galeri</span>
+    <div class="ztrV9Thumbs" aria-hidden="true">${photos.slice(0,5).map(p=>`<img src="${esc(p.url)}" alt="" loading="lazy">`).join('')}</div>
+    </div></article>`;
+}
+let ztrMomentActive=null;
+let ztrMomentPhotoIndex=0;
+let ztrMomentPriorFocus=null;
+function ztrMomentEnsureModal(){
+  let modal=$('ztrMomentGalleryModal');
+  if(modal)return modal;
+  modal=document.createElement('div');
+  modal.id='ztrMomentGalleryModal';
+  modal.className='ztrMomentGalleryModal hidden';
+  modal.setAttribute('role','dialog');
+  modal.setAttribute('aria-modal','true');
+  modal.setAttribute('aria-label','Galeri foto ZTR Moments');
+  modal.innerHTML=`<div class="ztrMomentGalleryBackdrop" data-ztr-gallery-close></div>
+  <section class="ztrMomentGalleryPanel" tabindex="-1">
+    <header class="ztrMomentGalleryHeader"><div><span class="sectionEyebrow">ZTR MOMENTS · PHOTO GALLERY</span><h2 id="ztrMomentGalleryTitle"></h2><p id="ztrMomentGalleryMeta"></p></div><button type="button" class="ztrMomentGalleryClose" data-ztr-gallery-close aria-label="Tutup galeri">×</button></header>
+    <div class="ztrMomentGalleryStage"><button type="button" class="ztrMomentGalleryArrow" data-ztr-gallery-prev aria-label="Foto sebelumnya">‹</button><img id="ztrMomentGalleryImage" alt="Foto dokumentasi komunitas"><button type="button" class="ztrMomentGalleryArrow" data-ztr-gallery-next aria-label="Foto berikutnya">›</button></div>
+    <div class="ztrMomentGalleryBottom"><span id="ztrMomentGalleryCounter"></span><p id="ztrMomentGalleryDescription"></p></div>
+    <div id="ztrMomentGalleryThumbs" class="ztrMomentGalleryThumbs" aria-label="Pilih foto"></div>
+  </section>`;
+  document.body.appendChild(modal);
+  return modal;
+}
+function ztrMomentOpen(id){
+  const album=(PUBLIC.communityV9?.moments||[]).find(x=>String(x.id)===String(id));
+  if(!album)return;
+  ztrMomentActive=album;ztrMomentPhotoIndex=0;ztrMomentPriorFocus=document.activeElement;
+  const modal=ztrMomentEnsureModal();
+  $('ztrMomentGalleryTitle').textContent=album.title||'ZTR Moments';
+  $('ztrMomentGalleryMeta').textContent=[formatDateID(album.date),album.partner?'Kolaborasi: '+album.partner:''].filter(Boolean).join(' · ');
+  $('ztrMomentGalleryDescription').textContent=album.description||'';
+  modal.classList.remove('hidden');document.body.classList.add('ztrMomentGalleryOpen');
+  ztrMomentShow(0);modal.querySelector('[data-ztr-gallery-close]').focus();
+}
+function ztrMomentShow(index){
+  if(!ztrMomentActive)return;
+  const photos=ztrMomentActive.photos||[],total=photos.length;
+  const img=$('ztrMomentGalleryImage'),thumbs=$('ztrMomentGalleryThumbs');
+  if(!total){img.style.display='none';thumbs.innerHTML='';$('ztrMomentGalleryCounter').textContent='Belum ada foto pada album ini.';return;}
+  ztrMomentPhotoIndex=(index+total)%total;
+  img.style.display='block';img.src=photos[ztrMomentPhotoIndex].url;img.alt=`${ztrMomentActive.title} — foto ${ztrMomentPhotoIndex+1} dari ${total}`;
+  $('ztrMomentGalleryCounter').textContent=`Foto ${ztrMomentPhotoIndex+1} dari ${total}`;
+  thumbs.innerHTML=photos.map((p,i)=>`<button type="button" class="${i===ztrMomentPhotoIndex?'active':''}" data-ztr-gallery-photo="${i}" aria-label="Tampilkan foto ${i+1}" aria-pressed="${i===ztrMomentPhotoIndex}"><img src="${esc(p.url)}" alt="" loading="lazy"></button>`).join('');
+  thumbs.querySelector('.active')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  const disabled=total<=1;
+  document.querySelectorAll('[data-ztr-gallery-prev],[data-ztr-gallery-next]').forEach(b=>b.disabled=disabled);
+}
+function ztrMomentClose(){const modal=$('ztrMomentGalleryModal');if(!modal)return;modal.classList.add('hidden');document.body.classList.remove('ztrMomentGalleryOpen');ztrMomentActive=null;if(ztrMomentPriorFocus?.isConnected)ztrMomentPriorFocus.focus()}
+document.addEventListener('click',e=>{
+  const close=e.target.closest('[data-ztr-gallery-close]');if(close){ztrMomentClose();return;}
+  if(e.target.closest('[data-ztr-gallery-prev]')){ztrMomentShow(ztrMomentPhotoIndex-1);return;}
+  if(e.target.closest('[data-ztr-gallery-next]')){ztrMomentShow(ztrMomentPhotoIndex+1);return;}
+  const photo=e.target.closest('[data-ztr-gallery-photo]');if(photo){ztrMomentShow(Number(photo.dataset.ztrGalleryPhoto));return;}
+  const card=e.target.closest('[data-ztr-open-album]');if(card)ztrMomentOpen(card.dataset.ztrOpenAlbum);
+});
+document.addEventListener('keydown',e=>{
+  const modal=$('ztrMomentGalleryModal');
+  if(modal&&!modal.classList.contains('hidden')){
+    if(e.key==='Escape'){e.preventDefault();ztrMomentClose()}
+    else if(e.key==='ArrowLeft'){e.preventDefault();ztrMomentShow(ztrMomentPhotoIndex-1)}
+    else if(e.key==='ArrowRight'){e.preventDefault();ztrMomentShow(ztrMomentPhotoIndex+1)}
+    else if(e.key==='Tab'){const focusable=Array.from(modal.querySelectorAll('button:not(:disabled)'));const first=focusable[0],last=focusable[focusable.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}
+    return;
+  }
+  const card=e.target.closest?.('[data-ztr-open-album]');
+  if(card&&(e.key==='Enter'||e.key===' ')){e.preventDefault();ztrMomentOpen(card.dataset.ztrOpenAlbum)}
+});
+function renderCommunityV9(){const c=PUBLIC.communityV9||{},agenda=(c.agendas||[]),moments=(c.moments||[]);const fill=(id,items,render,empty)=>{const el=$(id);if(el)el.innerHTML=items.length?items.map(render).join(''):`<div class="ztrV9Empty">${empty}</div>`};fill('ztrV9AgendaHome',agenda.slice(0,3),v9AgendaCard,'Belum ada agenda yang dipublikasikan.');v10RenderAgendaAll();fill('ztrV9MomentsHome',moments.slice(0,3),v9MomentCard,'Dokumentasi akan segera hadir.');fill('ztrV9MomentsAll',moments,v9MomentCard,'Belum ada album dokumentasi.');}
+async function v9AdminLoad(){try{V9_ADMIN=await server('getAdminCommunityV9');v9AdminRender()}catch(e){notice('Gagal memuat modul V9: '+e.message,'error')}}
+function v9AdminRender(){const a=$('v9AgendaAdminList'),m=$('v9MomentsAdminList');if(a)a.innerHTML=(V9_ADMIN.agendas||[]).map(x=>`<div class="ztrV9AdminItem"><div><b>${esc(x.title)}</b><small>${esc(formatDateID(x.date))} · ${esc(x.type)} · ${x.active?'Aktif':'Nonaktif'}</small></div><div><button class="btn" data-v9-edit-agenda="${esc(x.id)}">Edit</button> <button class="btn" data-v9-delete-agenda="${esc(x.id)}">Hapus</button></div></div>`).join('')||'<p class="muted">Belum ada agenda.</p>';if(m)m.innerHTML=(V9_ADMIN.moments||[]).map(x=>`<div class="ztrV9AdminItem"><div><b>${esc(x.title)}</b><small>${esc(formatDateID(x.date))} · ${(x.photos||[]).length} foto · ${x.active?'Aktif':'Nonaktif'}</small></div><div><button class="btn" data-v9-edit-moment="${esc(x.id)}">Edit</button> <button class="btn" data-v9-delete-moment="${esc(x.id)}">Hapus</button></div></div>`).join('')||'<p class="muted">Belum ada album.</p>'}
+function v9Reset(type){if(type==='agenda'){$('ztrV9AgendaForm')?.reset();$('v9AgendaId').value='';if($('v9AgendaFlyerPreview'))$('v9AgendaFlyerPreview').innerHTML='';v9CalSet('');v9CalOpen(false)}else{$('ztrV9MomentForm')?.reset();$('v9MomentId').value=''}}
+function v9Edit(type,id){const x=(V9_ADMIN[type==='agenda'?'agendas':'moments']||[]).find(r=>r.id===id);if(!x)return;if(type==='agenda'){for(const [k,v] of Object.entries({Id:x.id,Title:x.title,Type:x.type,Date:x.date,Time:x.time,Location:x.location,Link:x.link,Description:x.description}))if($('v9Agenda'+k))$('v9Agenda'+k).value=v||'';$('v9AgendaActive').checked=x.active;if($('v9AgendaFlyerPreview'))$('v9AgendaFlyerPreview').innerHTML=x.flyer?`<img src="${esc(x.flyer)}" alt="Flyer tersimpan"><small>Flyer saat ini. Pilih file baru hanya jika ingin mengganti.</small>`:'';v9CalSet(x.date)}else{for(const [k,v] of Object.entries({Id:x.id,Title:x.title,Date:x.date,Partner:x.partner,Description:x.description}))if($('v9Moment'+k))$('v9Moment'+k).value=v||'';$('v9MomentActive').checked=x.active}window.scrollTo({top:0,behavior:'smooth'})}
+function v9FilePayload(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onerror=()=>reject(new Error('Gagal membaca foto'));r.onload=()=>resolve({name:file.name,mimeType:file.type,base64:String(r.result).split(',')[1]});r.readAsDataURL(file)})}
+/* Agenda V10: accessible modal, shown only after a confirmed server save. */
+function ztrAgendaPopup(message, kind='success') {
+  let overlay=$('ztrAgendaFeedbackOverlay');
+  if(!overlay){
+    const style=document.createElement('style');
+    style.id='ztrAgendaFeedbackCss';
+    style.textContent=`#ztrAgendaFeedbackOverlay{position:fixed;inset:0;z-index:100100;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(0,0,0,.78);backdrop-filter:blur(5px)}#ztrAgendaFeedbackOverlay[hidden]{display:none!important}.ztrAgendaFeedbackDialog{width:min(100%,420px);padding:28px 22px;text-align:center;border:1px solid #35583a;border-radius:18px;background:#0b1710;color:#f4fff5;box-shadow:0 24px 90px #0009}.ztrAgendaFeedbackIcon{font-size:38px;line-height:1;color:#b7ff22}.ztrAgendaFeedbackDialog.error .ztrAgendaFeedbackIcon{color:#ff9e94}.ztrAgendaFeedbackDialog h2{margin:13px 0 8px;font-size:21px}.ztrAgendaFeedbackDialog p{color:#c2d0c5;line-height:1.6;overflow-wrap:anywhere}.ztrAgendaFeedbackClose{width:100%;margin-top:15px;border:0;border-radius:9px;background:#b7ff22;color:#071008;padding:12px 16px;font:inherit;font-weight:800;cursor:pointer}`;
+    document.head.appendChild(style);
+    overlay=document.createElement('div');overlay.id='ztrAgendaFeedbackOverlay';overlay.hidden=true;
+    overlay.innerHTML='<section class="ztrAgendaFeedbackDialog" role="dialog" aria-modal="true" aria-labelledby="ztrAgendaFeedbackTitle" aria-describedby="ztrAgendaFeedbackMessage"><div class="ztrAgendaFeedbackIcon" aria-hidden="true">✓</div><h2 id="ztrAgendaFeedbackTitle"></h2><p id="ztrAgendaFeedbackMessage"></p><button type="button" class="ztrAgendaFeedbackClose">Selesai</button></section>';
+    document.body.appendChild(overlay);
+    overlay.querySelector('button').addEventListener('click',ztrAgendaPopupClose);
+    overlay.addEventListener('click',e=>{if(e.target===overlay)ztrAgendaPopupClose()});
+    document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!overlay.hidden)ztrAgendaPopupClose()});
+  }
+  window.ztrAgendaPreviousFocus=document.activeElement;
+  const dialog=overlay.querySelector('.ztrAgendaFeedbackDialog');
+  dialog.classList.toggle('error',kind==='error');
+  dialog.querySelector('.ztrAgendaFeedbackIcon').textContent=kind==='error'?'!':'✓';
+  $('ztrAgendaFeedbackTitle').textContent=kind==='error'?'Agenda Gagal Disimpan':'Agenda Berhasil Disimpan!';
+  $('ztrAgendaFeedbackMessage').textContent=message;
+  overlay.hidden=false;
+  overlay.querySelector('button').focus();
+}
+function ztrAgendaPopupClose(){const overlay=$('ztrAgendaFeedbackOverlay');if(overlay)overlay.hidden=true;const old=window.ztrAgendaPreviousFocus;if(old&&old.isConnected&&typeof old.focus==='function')old.focus()}
+let ztrAgendaSaving=false;
+async function v9SaveAgenda(e){
+  e.preventDefault();
+  if(ztrAgendaSaving)return;
+  const b=e.submitter||$('ztrV9AgendaForm')?.querySelector('[type="submit"]');
+  const originalLabel=b?b.textContent:'';
+  ztrAgendaSaving=true;
+  if(b){b.disabled=true;b.textContent='Menyimpan...'}
+  try{
+    if(!/^\d{4}-\d{2}-\d{2}$/.test($('v9AgendaDate').value))throw new Error('Pilih tanggal kegiatan melalui kalender.');
+    const file=$('v9AgendaFlyer')?.files?.[0];
+    if(file){
+      if(!['image/jpeg','image/png','image/webp'].includes(file.type))throw new Error('Flyer harus JPG, PNG, atau WebP.');
+      if(!file.size||file.size>10*1024*1024)throw new Error('Flyer maksimal 10 MB dan tidak boleh kosong.');
+    }
+    const flyer=file?await v9FilePayload(file):null;
+    const payload={flyer,id:$('v9AgendaId').value,title:$('v9AgendaTitle').value,type:$('v9AgendaType').value,date:$('v9AgendaDate').value,time:$('v9AgendaTime').value,location:$('v9AgendaLocation').value,link:$('v9AgendaLink').value,description:$('v9AgendaDescription').value,active:$('v9AgendaActive').checked};
+    const result=await server('saveAgendaV9',payload);
+    if(!result||result.ok!==true)throw new Error('Server belum mengonfirmasi penyimpanan.');
+    v9Reset('agenda');
+    notice('');
+    ztrAgendaPopup('Data agenda berhasil disimpan.','success');
+    try{await v9AdminLoad()}catch(refreshError){console.warn('Agenda tersimpan tetapi daftar gagal diperbarui:',refreshError)}
+  }catch(x){
+    notice('');
+    ztrAgendaPopup(x?.message||'Terjadi kesalahan saat menyimpan agenda.','error');
+  }finally{
+    ztrAgendaSaving=false;
+    if(b&&b.isConnected){b.disabled=false;b.textContent=originalLabel}
+  }
+}
+async function v9SaveMoment(e){e.preventDefault();const b=e.submitter;if(b)b.disabled=true;try{const files=Array.from($('v9MomentFiles').files||[]);if(files.length>12)throw new Error('Maksimal 12 foto setiap unggahan.');const photos=[];for(const f of files){if(f.size>5*1024*1024)throw new Error('Foto '+f.name+' lebih dari 5 MB.');photos.push(await v9FilePayload(f))}await server('saveMomentV9',{id:$('v9MomentId').value,title:$('v9MomentTitle').value,date:$('v9MomentDate').value,partner:$('v9MomentPartner').value,description:$('v9MomentDescription').value,active:$('v9MomentActive').checked,photos});v9Reset('moment');await v9AdminLoad();notice('Album berhasil disimpan.','success')}catch(x){notice('Gagal menyimpan album: '+x.message,'error')}finally{if(b)b.disabled=false}}
+document.addEventListener('click',async e=>{const nav=e.target.closest('[data-admin-view]');if(nav&&['agenda','moments'].includes(nav.dataset.adminView))v9AdminLoad();for(const type of ['agenda','moment']){const edit=e.target.closest(`[data-v9-edit-${type}]`);if(edit){v9Edit(type,edit.getAttribute(`data-v9-edit-${type}`));return}const del=e.target.closest(`[data-v9-delete-${type}]`);if(del){if(!confirm('Hapus data ini?'))return;try{await server(type==='agenda'?'deleteAgendaV9':'deleteMomentV9',del.getAttribute(`data-v9-delete-${type}`));await v9AdminLoad();notice('Data berhasil dihapus.','success')}catch(x){notice(x.message,'error')}return}}});
+document.addEventListener('submit',e=>{if(e.target.id==='ztrV9AgendaForm')v9SaveAgenda(e);if(e.target.id==='ztrV9MomentForm')v9SaveMoment(e)});
+document.addEventListener('click',e=>{if(e.target.id==='v9AgendaReset')v9Reset('agenda');if(e.target.id==='v9MomentReset')v9Reset('moment')});
+
+</script>
