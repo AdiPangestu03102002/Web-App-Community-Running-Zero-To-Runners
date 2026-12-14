@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="id"><head><base target="_top"><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ZTR Race Hub</title>
+<?!= include('Styles'); ?>
+<style>#ztrFatal{display:none;position:relative;z-index:9999;max-width:850px;margin:24px auto;padding:20px;border:1px solid #ff6b6b;border-radius:12px;background:#251617;color:#fff;font:14px/1.6 Arial,sans-serif;white-space:pre-wrap}#ztrFatal.show{display:block}</style>
+</head><body>
+<div id="ztrFatal" role="alert"></div><div id="app"></div>
+<?!= include('MemberApp'); ?>
+<?!= include('AdminApp'); ?>
+<script>window.ZTR_BOOT = <?!= boot ?>;
+window.addEventListener('error',function(e){var box=document.getElementById('ztrFatal');if(box){box.className='show';box.textContent='Kesalahan JavaScript: '+(e.message||'Tidak diketahui')+'\nLokasi: '+(e.filename||'-')+':'+(e.lineno||'-');}});
+window.addEventListener('unhandledrejection',function(e){var box=document.getElementById('ztrFatal');if(box){box.className='show';box.textContent='Kesalahan saat memuat data: '+String(e.reason&&e.reason.message||e.reason||'Tidak diketahui');}});</script>
+<?!= include('Scripts'); ?>
+</body></html>
