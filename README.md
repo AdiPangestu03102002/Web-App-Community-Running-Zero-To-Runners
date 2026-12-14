@@ -10,7 +10,17 @@ This project is built using Google Apps Script, JavaScript, HTML, CSS, and Googl
 ## 📸 Application Preview
 
  <img width="1344" height="360" alt="image" src="https://github.com/user-attachments/assets/481a9956-a131-4537-8a77-a205f5950937" />
-.
+ <img width="1346" height="546" alt="image" src="https://github.com/user-attachments/assets/9312cf5c-290b-41df-971b-7f12963132ff" />
+ <img width="1343" height="501" alt="image" src="https://github.com/user-attachments/assets/8e6bf14d-434a-4ed0-aab9-afb03a920c2f" />
+ <img width="1352" height="578" alt="image" src="https://github.com/user-attachments/assets/4045331c-74e8-43b0-a337-398ed210b935" />
+ <img width="1355" height="577" alt="image" src="https://github.com/user-attachments/assets/aa1dcd59-2e11-4aa6-826e-f520960997df" />
+<img width="1344" height="581" alt="image" src="https://github.com/user-attachments/assets/0eeed3a6-f0a9-4e01-9e79-09d859f625ae" />
+<img width="1344" height="549" alt="image" src="https://github.com/user-attachments/assets/0c1e1086-0daf-476c-aae1-799450f7863e" />
+
+
+
+
+
 
 ---
 
